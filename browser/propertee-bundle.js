@@ -6463,6 +6463,39 @@ function firstNonFinite(value, name) {
     return d === null ? null : { path: [name, ...members.reverse()].join('.'), number: String(d) };
 }
 
+// HAS_KEY and GET follow their keys from `obj`, one step for each (spec v0.38.0). A string key
+// names a member of an object; an integer key is a position in an array, from 1, and on an object
+// the member of that number, as obj.1 is. A step is not there when the member or the position is
+// missing, a string key meets an array, or the value reached is neither an object nor an array —
+// a string is not looked into. The arguments are checked before the first step, so a wrong one is
+// an error whatever the data holds. Returns {value}, or {missing} with the place of the first
+// step not there, written as firstNonFinite writes one: b."unit price".2.
+function followKeys(fn, obj, keys) {
+    if (obj === undefined) throw new Error(`Runtime Error: ${fn}() missing argument 1`);
+    if (obj === null || typeof obj !== 'object')
+        throw new Error(`Runtime Error: ${fn}() argument must be an object or an array`);
+    if (keys.length === 0) throw new Error(`Runtime Error: ${fn}() missing argument 2`);
+    for (const key of keys) {
+        if (typeof key !== 'string' && !Number.isInteger(key))
+            throw new Error(`Runtime Error: ${fn}() keys must be strings or integers`);
+    }
+    let at = obj;
+    const place = [];
+    for (const key of keys) {
+        const name = String(key);
+        place.push(typeof key === 'string' && !PLAIN_NAME.test(key) ? JSON.stringify(key) : name);
+        if (Array.isArray(at)) {
+            if (typeof key === 'string' || key < 1 || key > at.length) return { missing: place.join('.') };
+            at = at[key - 1];
+        } else if (at !== null && typeof at === 'object' && hasOwnKey(at, name)) {
+            at = at[name];
+        } else {
+            return { missing: place.join('.') };
+        }
+    }
+    return { value: at };
+}
+
 // Spec v0.35.0: JSON nested more than 1000 levels deep is invalid, as in the Java runtime, whose parser
 // makes a call per level. JSON.parse has no such limit, so the text is scanned first; the position is
 // the bracket that goes one level too deep, the same as the Java runtime's.
@@ -6939,12 +6972,13 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
                 if (typeof str !== 'string') throw new Error('Runtime Error: TRIM() requires a string argument');
                 return this._trimWhitespace(str);
             },
-            'HAS_KEY': (obj, key) => {
-                if (typeof obj !== 'object' || obj === null || Array.isArray(obj))
-                    throw new Error('Runtime Error: HAS_KEY() first argument must be an object');
-                if (typeof key !== 'string')
-                    throw new Error('Runtime Error: HAS_KEY() second argument must be a string');
-                return hasOwnKey(obj, key);
+            // HAS_KEY and GET follow their keys into nested data (spec v0.38.0): one asks, one reads.
+            'HAS_KEY': (obj, ...keys) => followKeys('HAS_KEY', obj, keys).missing === undefined,
+            'GET': (obj, ...keys) => {
+                const followed = followKeys('GET', obj, keys);
+                return followed.missing === undefined
+                    ? makeResult("done", true, this.deepCopy(followed.value))
+                    : makeResult("error", false, `GET() ${followed.missing} does not exist`);
             },
             'KEYS': (obj) => {
                 if (typeof obj !== 'object' || obj === null || Array.isArray(obj))
