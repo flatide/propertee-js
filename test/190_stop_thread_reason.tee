@@ -2,7 +2,9 @@
 // reason is the stop's message: it is what the `onstop` block's name holds, and the entry's value
 // when no block gives one — a killed thread, one stopped before it started, a function without
 // `onstop`. It reaches the threads of a multi block a stopped thread waits at. A reason that is
-// not a string is written as PRINT writes it.
+// not a string is written as PRINT writes it. A KILL_THREAD that ends a running `onstop` block,
+// with a reason of its own, and an error in the block both leave the entry the message of the
+// STOP_THREAD the block ran for.
 function work(name) do
     SLEEP(5000)
     onstop how do
@@ -37,3 +39,31 @@ end
 r.queued otherwise err do
     PRINT("otherwise:", err.message)
 end
+
+function slowClean() do
+    SLEEP(5000)
+    onstop how do
+        PRINT("slowClean:", how.message)
+        SLEEP(5000)
+        PRINT("never: killed in its block")
+    end
+end
+function badClean() do
+    SLEEP(5000)
+    onstop do
+        x = 1 / 0
+    end
+end
+function boss() do
+    SLEEP(100)
+    STOP_THREAD(["slow", "bad"], "first")
+    SLEEP(100)
+    KILL_THREAD("slow", "second")
+end
+multi r3 do
+    thread slow: slowClean()
+    thread bad: badClean()
+    thread boss: boss()
+end
+PRINT(r3.slow.status, r3.slow.value)
+PRINT(r3.bad.status, r3.bad.value)
