@@ -1,1 +1,1 @@
-Runtime error: Runtime Error at line 4:5: 'on stop' must come at the end of a function
+Runtime error: Runtime Error at line 4:5: 'onstop' must come at the end of a function

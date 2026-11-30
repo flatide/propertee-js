@@ -223,7 +223,7 @@ if (scriptFile && existsSync(resolve(scriptFile))) {
     try {
         await scheduler.run(mainGenerator);
     } catch (e) {
-        // A failure an `on error` handler followed was reported before the handler ran (spec
+        // A failure an `onerror` handler followed was reported before the handler ran (spec
         // v0.37.0); under --result-only the handler's value is the result.
         if (!e.handler) console.error(`Runtime error: ${e.message}`);
         else if (resultOnly) console.log(visitor.functions['JSON_FORMAT'](e.handler.value));
@@ -301,7 +301,7 @@ if (scriptFile && existsSync(resolve(scriptFile))) {
                 console.log('=>', visitor.functions['TO_STRING'](result));
             }
         } catch (e) {
-            // reported already when the snippet's `on error` handler ran (spec v0.37.0)
+            // reported already when the snippet's `onerror` handler ran (spec v0.37.0)
             if (!e.handler) console.error(`Runtime error: ${e.message}`);
         }
     }

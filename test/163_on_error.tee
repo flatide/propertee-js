@@ -1,8 +1,8 @@
-// spec v0.37.0: `on error` runs once a runtime error has been reported, as top-level code. It
+// spec v0.37.0: `onerror` runs once a runtime error has been reported, as top-level code. It
 // sees the globals as the error left them, and can call functions defined below the failed line.
-on error do
-    PRINT("handler:", _ERROR.message)
-    PRINT("at", _ERROR.line, _ERROR.column, _ERROR.source)
+onerror e do
+    PRINT("handler:", e.message)
+    PRINT("at", e.line, e.column, e.source)
     PRINT("done before the error:", done)
     report("from the handler")
     return {"failed": true}

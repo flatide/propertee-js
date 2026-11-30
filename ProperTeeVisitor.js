@@ -66,6 +66,12 @@ export default class ProperTeeVisitor extends antlr4.tree.ParseTreeVisitor {
 	}
 
 
+	// Visit a parse tree produced by ProperTeeParser#StopHandlerStmt.
+	visitStopHandlerStmt(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
 	// Visit a parse tree produced by ProperTeeParser#FlowStmt.
 	visitFlowStmt(ctx) {
 	  return this.visitChildren(ctx);
@@ -80,6 +86,12 @@ export default class ProperTeeVisitor extends antlr4.tree.ParseTreeVisitor {
 
 	// Visit a parse tree produced by ProperTeeParser#errorHandler.
 	visitErrorHandler(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by ProperTeeParser#stopHandler.
+	visitStopHandler(ctx) {
 	  return this.visitChildren(ctx);
 	}
 

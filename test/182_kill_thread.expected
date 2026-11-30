@@ -1,7 +1,7 @@
 b cleans up after 2
 c cleans up after 2
 b done cleaning
-a stopped {}
+a stopped Stopped by thread 'boss'
 b stopped 2
-c stopped {}
+c stopped Stopped by thread 'boss'
 boss done boss done

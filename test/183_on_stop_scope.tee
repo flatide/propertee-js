@@ -1,4 +1,4 @@
-// spec v0.39.0: the `on stop` block runs in its function's scope as the stop left it, and a call
+// spec v0.39.0: the `onstop` block runs in its function's scope as the stop left it, and a call
 // the function was in has ended. A function called the ordinary way never runs its block, and
 // reaching the block in the function's flow does nothing. An error in the block is reported as
 // a worker's error; the entry stays "stopped", with the value {}.
@@ -9,14 +9,14 @@ function inner(x) do
 end
 function plain() do
     x = 1
-    on stop do
+    onstop do
         PRINT("never: plain() is called the ordinary way")
     end
 end
 function waiter(label) do
     before = "assigned before the stop"
     got = inner(label)
-    on stop do
+    onstop do
         PRINT(label, "sees:", before)
         plain()
         return "value from " + label
@@ -24,13 +24,13 @@ function waiter(label) do
 end
 function broken() do
     SLEEP(1000)
-    on stop do
+    onstop do
         PRINT(deep)
     end
 end
 function stopper() do
     SLEEP(200)
-    STOP_THREAD("w", "b")
+    STOP_THREAD(["w", "b"])
 end
 PRINT("plain() returns", plain())
 multi r do

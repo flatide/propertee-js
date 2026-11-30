@@ -18,14 +18,23 @@ statement
     | parallelStmt                  # ParallelExecStmt
     | spawnStmt                     # SpawnExecStmt
     | errorHandler                  # ErrorHandlerStmt
+    | stopHandler                   # StopHandlerStmt
     | flowControl                   # FlowStmt
     | expression otherwiseClause?   # ExprStmt
     ;
 
-// `on error do ... end` (spec v0.37.0). The ID must be `error`; the handler comes right after the
-// imports, at most once — both checked at load.
+// `onerror name do ... end` (spec v0.37.0; one word since v0.40.0): what to do when the run stops
+// on an error. The name, if given, receives the error. At most once, right after the imports —
+// checked at load.
 errorHandler
-    : K_ON ID K_DO block K_END
+    : K_ONERROR name=ID? K_DO block K_END
+    ;
+
+// `onstop name do ... end` (spec v0.39.0; one word since v0.40.0): a thread's cleanup when
+// STOP_THREAD ends it. The name, if given, receives the stop. The last statement of a function
+// body, once — checked at load.
+stopHandler
+    : K_ONSTOP name=ID? K_DO block K_END
     ;
 
 // `otherwise` (spec v0.37.0) ends a statement: what to use or do when the Result on its left failed.
@@ -179,7 +188,8 @@ K_MONITOR   : 'monitor';
 K_DEBUG     : 'debug';
 K_IMPORT    : 'import';
 K_AS        : 'as';
-K_ON        : 'on';
+K_ONERROR   : 'onerror';
+K_ONSTOP    : 'onstop';
 K_OTHERWISE : 'otherwise';
 
 GLOBAL_PREFIX : '::' ;

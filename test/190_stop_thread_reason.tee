@@ -1,0 +1,39 @@
+// spec v0.40.0: STOP_THREAD and KILL_THREAD take one key or an array of keys, and a reason. The
+// reason is the stop's message: it is what the `onstop` block's name holds, and the entry's value
+// when no block gives one — a killed thread, one stopped before it started, a function without
+// `onstop`. It reaches the threads of a multi block a stopped thread waits at. A reason that is
+// not a string is written as PRINT writes it.
+function work(name) do
+    SLEEP(5000)
+    onstop how do
+        PRINT(name, "-", how.message)
+    end
+end
+function inner() do
+    multi r2 do
+        thread deep: work("deep")
+    end
+end
+function wait() do
+    SLEEP(5000)
+end
+function failing() do
+    SLEEP(100)
+    STOP_THREAD(["a", "nest", "queued"], "disk full")
+    SLEEP(100)
+    KILL_THREAD("k", 404)
+    return "failed"
+end
+multi r limit 4 do
+    thread a: work("a")
+    thread nest: inner()
+    thread k: work("k")
+    thread f: failing()
+    thread queued: wait()
+end
+loop key, e in r do
+    PRINT(key, e.status, e.value)
+end
+r.queued otherwise err do
+    PRINT("otherwise:", err.message)
+end

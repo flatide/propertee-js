@@ -1,6 +1,7 @@
 // spec v0.39.0: STOP_THREAD and KILL_THREAD errors. Every key is checked before any thread is
-// touched, so the last worker stops nothing. Outside a worker or a monitor — here a multi setup
-// on the main thread — they are a runtime error.
+// touched, so oneBadKey stops nothing. Outside a worker or a monitor — here a multi setup on the
+// main thread — they are a runtime error. Spec v0.40.0: one key or an array of keys, then an
+// optional reason, and no more.
 function w() do
     SLEEP(300)
     return "w finished"
@@ -18,7 +19,16 @@ function noKey() do
     KILL_THREAD()
 end
 function oneBadKey() do
-    STOP_THREAD("w", "nope")
+    STOP_THREAD(["w", "nope"])
+end
+function emptyKeys() do
+    STOP_THREAD([])
+end
+function badKeyInArray() do
+    KILL_THREAD(["w", true])
+end
+function threeArguments() do
+    STOP_THREAD("w", "reason", "more")
 end
 multi r do
     thread w: w()
@@ -27,6 +37,9 @@ multi r do
     thread objectKey: objectKey()
     thread noKey: noKey()
     thread oneBadKey: oneBadKey()
+    thread emptyKeys: emptyKeys()
+    thread badKeyInArray: badKeyInArray()
+    thread threeArguments: threeArguments()
 end
 loop k, e in r do
     PRINT(k, e.status, e.value)

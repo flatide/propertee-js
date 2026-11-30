@@ -10,7 +10,7 @@
 //   { kind: 'syntax' | 'load' | 'unknown-function', line, column, message, name?, suggestion? }
 // Lines and columns count from 1, as in the runtime's error report (spec v0.37.0). A 'load'
 // problem is a load-time rule the runtime refuses the script for (spec v0.37.0): a misplaced
-// `on error`, a `return` value on a later line, a `break` or `continue` outside a loop.
+// `onerror`, a `return` value on a later line, a `break` or `continue` outside a loop.
 // When syntax problems exist the other checks are skipped (they need a clean tree) — fix the
 // syntax first, then they run on the next call.
 //

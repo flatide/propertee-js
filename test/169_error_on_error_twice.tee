@@ -1,6 +1,6 @@
-on error do
+onerror do
     PRINT("first")
 end
-on error do
+onerror do
     PRINT("second")
 end

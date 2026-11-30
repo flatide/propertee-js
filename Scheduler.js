@@ -168,21 +168,32 @@ export default class Scheduler {
         return block;
     }
 
-    // STOP_THREAD (kill false) or KILL_THREAD (kill true) on one thread.
-    stopThread(thread, kill) {
-        this.requestStop(thread, kill ? ThreadStop.KILL : ThreadStop.STOP);
+    // A stopped thread's entry value (spec v0.40.0): what its `onstop` block returned, unless that is
+    // nothing ({}, the no-value sentinel) — then the stop's message, as an error entry holds its error's.
+    _stoppedValue(thread) {
+        const v = thread.stopValue;
+        const nothing = v === undefined || (v !== null && typeof v === 'object' && !Array.isArray(v)
+            && Object.keys(v).length === 0);
+        return nothing ? (thread.stopMessage ?? 'Stopped') : v;
+    }
+
+    // STOP_THREAD (kill false) or KILL_THREAD (kill true) on one thread; `message` says who asked,
+    // for the name an `onstop` block gives the stop (spec v0.40.0).
+    stopThread(thread, kill, message, reason = null) {
+        this.requestStop(thread, kill ? ThreadStop.KILL : ThreadStop.STOP, message, reason);
     }
 
     // Ask a thread to stop (STOP) or to be killed (KILL). One waiting for its turn ends now and
     // never starts; a sleeping one wakes; one waiting at a multi block of its own passes the stop
     // to that block's workers. A running thread ends at its next step, which throws ThreadStop.
-    requestStop(thread, kind) {
+    requestStop(thread, kind, message, reason = null) {
         if (thread.isEnded() || kind <= thread.stopRequest) return;
         thread.stopRequest = kind;
+        if (thread.stopMessage === undefined) thread.stopMessage = message;
         if (thread._awaitingSlot) {
             thread._awaitingSlot = false;
             thread.stopHandled = kind;
-            thread.markStopped({});
+            thread.markStopped(this._stoppedValue(thread));
             // Its entry and its parent are settled at the top of the loop: a monitor that stops the
             // last waiting thread is still in its own iteration, and must finish it first.
             this._endedBeforeStart.push(thread);
@@ -195,7 +206,10 @@ export default class Scheduler {
         if (thread.state === ThreadState.WAITING && thread._childIds) {
             for (const cid of thread._childIds) {
                 const child = this.threads.get(cid);
-                if (child) this.requestStop(child, kind);
+                if (child) {
+                    this.requestStop(child, kind,
+                        reason ?? `Stopped because thread '${thread._resultKeyName}' was stopped`, reason);
+                }
             }
         }
     }
@@ -659,8 +673,8 @@ export default class Scheduler {
             } catch (error) {
                 if (error instanceof ThreadStop) {
                     // Another thread ended this one: not an error, nothing reported. The value is
-                    // what its `on stop` block returned (the thread function's generator ran it).
-                    thread.markStopped(thread.stopValue !== undefined ? thread.stopValue : {});
+                    // what its `onstop` block returned (the thread function's generator ran it).
+                    thread.markStopped(this._stoppedValue(thread));
                     this.notifyChildCompleted(thread);
                     continue;
                 }
@@ -676,7 +690,7 @@ export default class Scheduler {
             }
         }
 
-        // A stop ends the run as stopped, never as completed. A stop while the `on error` handler
+        // A stop ends the run as stopped, never as completed. A stop while the `onerror` handler
         // runs ends the handler, and the run stays failed with the original error (spec v0.37.0).
         const main = this.threads.get(0);
         if (this._stopped && main && main.state !== ThreadState.COMPLETED && main.state !== ThreadState.ERROR) {

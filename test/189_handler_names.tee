@@ -1,0 +1,48 @@
+// spec v0.40.0: `onerror` and `onstop` are one word each, and the name after them receives what
+// happened: the error, or who stopped the thread. Without a name the block runs all the same.
+// `on`, `error` and `stop` are ordinary names again, and so is `_ERROR`: the runtime no longer
+// sets it.
+onerror failure do
+    PRINT("handler:", failure.message, "at line", failure.line)
+    PRINT("_ERROR:", _ERROR)
+    show(failure)
+end
+function show(f) do
+    PRINT("passed on:", f.message)
+end
+on = "on"
+error = "error"
+stop = "stop"
+_ERROR = "a variable like any other"
+config = {"on": true}
+PRINT(on, error, stop, config.on)
+
+function watch() do
+    n = 0
+    loop true infinite do
+        n = n + 1
+        SLEEP(200)
+    end
+    onstop why do
+        PRINT("watch -", why.message, "- after", n)
+    end
+end
+function quiet() do
+    SLEEP(5000)
+    onstop do
+        PRINT("quiet: no name needed")
+    end
+end
+multi r do
+    thread w: watch()
+    thread q: quiet()
+monitor 100
+    if r.w.status == "running" then
+        STOP_THREAD("w")
+    end
+    if r.w.status == "stopped" and r.q.status == "running" then
+        STOP_THREAD("q")
+    end
+end
+PRINT(r.w.status, r.q.status)
+x = 1 / 0

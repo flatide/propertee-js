@@ -1,4 +1,4 @@
-// spec v0.39.0: KILL_THREAD ends a thread without its `on stop` block, and ends a block that runs;
+// spec v0.39.0: KILL_THREAD ends a thread without its `onstop` block, and ends a block that runs;
 // a second STOP_THREAD changes nothing, and a thread that has ended is left as it is
 function worker(name) do
     n = 0
@@ -6,7 +6,7 @@ function worker(name) do
         n = n + 1
         SLEEP(200)
     end
-    on stop do
+    onstop do
         PRINT(name, "cleans up after", n)
         SLEEP(400)
         PRINT(name, "done cleaning")
@@ -16,7 +16,7 @@ end
 function boss() do
     SLEEP(300)
     KILL_THREAD("a")
-    STOP_THREAD("b", "c")
+    STOP_THREAD(["b", "c"])
     SLEEP(200)
     STOP_THREAD("b")
     KILL_THREAD("c")

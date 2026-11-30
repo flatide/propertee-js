@@ -1,10 +1,10 @@
-// spec v0.39.0: a function can have only one `on stop`
+// spec v0.39.0: a function can have only one `onstop`
 function f() do
     PRINT("work")
-    on stop do
+    onstop do
         PRINT("first")
     end
-    on stop do
+    onstop do
         PRINT("second")
     end
 end

@@ -11,7 +11,7 @@ const ThreadState = {
 };
 
 // One thread ended by another (spec v0.39.0), thrown into its generator by the scheduler at a
-// stop point. STOP runs the thread function's `on stop` block, KILL does not. Its message does not
+// stop point. STOP runs the thread function's `onstop` block, KILL does not. Its message does not
 // start with "Runtime Error", so no script-error handling takes it for one; the visitor knows it
 // by its name.
 class ThreadStop extends Error {
@@ -86,10 +86,11 @@ class ThreadContext {
         this.debugSourceId = null;
 
         // Stopping (spec v0.39.0): the strongest stop asked for, and the one already thrown — a
-        // STOP is thrown once and the `on stop` block runs; a KILL after it ends the block.
+        // STOP is thrown once and the `onstop` block runs; a KILL after it ends the block.
         this.stopRequest = 0;
         this.stopHandled = 0;
-        this.stopValue = undefined;   // what its `on stop` block returned
+        this.stopValue = undefined;   // what its `onstop` block returned
+        this.stopMessage = undefined; // who asked for its stop, for the name its `onstop` block gives it
     }
 
     pendingStop() {

@@ -1466,8 +1466,9 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
     }
 
     // The load-time checks of spec v0.37.0, every violation as {message, line, column} (the
-    // column as ANTLR counts it, from 0): `on error` comes right after the imports, at most once,
-    // and names `error`; a `return` value starts on the `return` line; `break` and `continue` act
+    // column as ANTLR counts it, from 0): `onerror` comes right after the imports, at most once, and
+    // `onstop` is the last statement of a function body, once (spec v0.39.0; both one word since
+    // v0.40.0, so the parser refuses any other word); a `return` value starts on the `return` line; `break` and `continue` act
     // on a loop in the same function body — a function body and a monitor body start without one,
     // a multi setup is no boundary.
     _loadViolations(tree) {
@@ -1475,20 +1476,20 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
         const report = (message, token) => out.push({ message, line: token.line, column: token.column });
         const statements = tree.statement();
         const placed = statements.length > 0 && statements[0] instanceof ProperTeeParser.ErrorHandlerStmtContext
-            && statements[0].errorHandler().ID().getText() === 'error' ? statements[0].errorHandler() : null;
-        // Where `on stop` may stand (spec v0.39.0): the last statement of a function body, once.
+            ? statements[0].errorHandler() : null;
+        // Where `onstop` may stand (spec v0.39.0): the last statement of a function body, once.
         const onStopPlacement = (h) => {
             const stmt = h.parentCtx;
             const body = stmt?.parentCtx;
-            if (stmt instanceof ProperTeeParser.ErrorHandlerStmtContext
+            if (stmt instanceof ProperTeeParser.StopHandlerStmtContext
                     && body instanceof ProperTeeParser.BlockContext
                     && body.parentCtx instanceof ProperTeeParser.FunctionDefContext) {
                 const stmts = body.statement();
                 const last = stmts[stmts.length - 1];
                 if (last === stmt) return null;
-                if (isOnStop(last)) return "A function can have only one 'on stop'";
+                if (last instanceof ProperTeeParser.StopHandlerStmtContext) return "A function can have only one 'onstop'";
             }
-            return "'on stop' must come at the end of a function";
+            return "'onstop' must come at the end of a function";
         };
         const sameLine = (keyword, value) => {
             if (value && value.start.line !== keyword.line) {
@@ -1498,18 +1499,13 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
         const walk = (t, loopsAround) => {
             let loops = loopsAround;
             if (t instanceof ProperTeeParser.ErrorHandlerContext) {
-                const word = t.ID().getText();
-                if (word === 'error') {
-                    if (t !== placed) {
-                        report(placed ? "A script can have only one 'on error'"
-                            : "'on error' must come right after the imports", t.K_ON().symbol);
-                    }
-                } else if (word === 'stop') {
-                    const misplaced = onStopPlacement(t);
-                    if (misplaced) report(misplaced, t.K_ON().symbol);
-                } else {
-                    report("Expected 'error' or 'stop' after 'on'", t.ID().symbol);
+                if (t !== placed) {
+                    report(placed ? "A script can have only one 'onerror'"
+                        : "'onerror' must come right after the imports", t.K_ONERROR().symbol);
                 }
+            } else if (t instanceof ProperTeeParser.StopHandlerContext) {
+                const misplaced = onStopPlacement(t);
+                if (misplaced) report(misplaced, t.K_ONSTOP().symbol);
             } else if (t instanceof ProperTeeParser.BreakStmtContext || t instanceof ProperTeeParser.FallbackBreakContext) {
                 if (loops === 0) report("'break' must be inside a loop", t.K_BREAK().symbol);
             } else if (t instanceof ProperTeeParser.ContinueStmtContext || t instanceof ProperTeeParser.FallbackContinueContext) {
@@ -1640,7 +1636,7 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
 
     // A runtime error at a token ({line, column}, the column from 0 as ANTLR counts it). The
     // report counts the column from 1 (spec v0.37.0), and the parts ride the error as `tee`, for
-    // the `on error` handler's _ERROR.
+    // the error an `onerror` block names.
     _errorAt(message, token, sourceId) {
         const line = token?.line;
         const column = token ? token.column + 1 : undefined;
@@ -1659,10 +1655,18 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
     }
 
     // A built-in's error, at its call (spec v0.37.0), and so is a host function's exception, so
-    // the script's `on error` sees it.
+    // the script's `onerror` sees it.
     _atCall(e, ctx) {
         if (e instanceof Error && !this._isScriptError(e)) return this.createError(e.message || e.name, ctx);
         return this._positioned(e, ctx);
+    }
+
+    // A name a block gives what happened — an `otherwise` block's failure, an `onerror` block's error,
+    // an `onstop` block's stop — by the loop-variable rule: a local in a function, else a global.
+    _bindName(name, value) {
+        const scopeStack = this._getScopeStack();
+        if (scopeStack.length > 0) scopeStack[scopeStack.length - 1][name] = this.deepCopy(value);
+        else this._getVariables()[name] = this.deepCopy(value);
     }
 
     // A script's runtime error, as against a control-flow signal or the scheduler's own.
@@ -1800,9 +1804,9 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
         }
     }
 
-    // ---- on error (spec v0.37.0) ----
+    // ---- onerror (spec v0.37.0) ----
 
-    // The main thread failed. With an `on error` handler, the error is reported — through the
+    // The main thread failed. With an `onerror` handler, the error is reported — through the
     // host's failureReporter, else as the line "Runtime error: <report>" on stderr — and the
     // handler runs; the error then carries how it ended as `handler` ({kind, value, error}), and
     // a host that prints the run's error itself skips an error that has one. A stop asked for
@@ -1834,12 +1838,15 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
                 if (statements[i] instanceof ProperTeeParser.FuncDefStmtContext) yield* this.visit(statements[i]);
             }
             const t = e.tee || {};
-            this._getVariables()._ERROR = {
-                message: t.message ?? e.message,
-                line: t.line ?? 0,
-                column: t.column ?? 0,
-                source: t.sourceId || this.sourceId
-            };
+            if (handler.name) {
+                // `onerror e do` names the error (spec v0.40.0): a global, as the handler is top-level code
+                this._bindName(handler.name.text, {
+                    message: t.message ?? e.message,
+                    line: t.line ?? 0,
+                    column: t.column ?? 0,
+                    source: t.sourceId || this.sourceId
+                });
+            }
             yield* this.visitBlock(handler.block());
             return { kind: 'returned', value: {}, error: null };
         } catch (he) {
@@ -1980,10 +1987,10 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
         }
         const params = ctx.parameterList()
             ? ctx.parameterList().ID().map(id => id.getText()) : [];
-        // The `on stop` block the body ends with (spec v0.39.0; the load checks placed it)
+        // The `onstop` block the body ends with (spec v0.39.0; the load checks placed it)
         const stmts = ctx.block().statement();
         const last = stmts[stmts.length - 1];
-        const onStop = isOnStop(last) ? last.errorHandler() : null;
+        const onStop = last instanceof ProperTeeParser.StopHandlerStmtContext ? last.stopHandler() : null;
         return { params, body: ctx.block(), module, onStop };
     }
 
@@ -2598,6 +2605,10 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
         return value === SET_BY_BLOCK ? null : value;
     }
 
+    *visitStopHandlerStmt(ctx) {
+        return null;   // runs only when STOP_THREAD ends the thread (spec v0.39.0)
+    }
+
     *visitErrorHandlerStmt(ctx) {
         return null;   // the handler runs only after an error (spec v0.37.0)
     }
@@ -2649,9 +2660,7 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
     *_fallbackBlock(failed, block, target) {
         if (block.name) {
             const failure = { message: this.functions['TO_STRING'](failed.value), value: failed.value };
-            const scopeStack = this._getScopeStack();
-            if (scopeStack.length > 0) scopeStack[scopeStack.length - 1][block.name.text] = this.deepCopy(failure);
-            else this._getVariables()[block.name.text] = this.deepCopy(failure);   // the loop-variable rule
+            this._bindName(block.name.text, failure);   // the loop-variable rule
         }
         const trackers = this._setTrackers();
         const scopeStack = this._getScopeStack();
@@ -3273,9 +3282,13 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
         if (funcName === 'STOP_THREAD' || funcName === 'KILL_THREAD') {
             const block = this._scheduler ? this._scheduler.blockOf(this.activeThread) : null;
             if (!block) throw this.createError(`${funcName}() can only be used in a multi worker or monitor`, ctx);
-            if (args.length === 0) throw this.createError(`${funcName}() requires at least one thread key`, ctx);
+            if (args.length === 0) throw this.createError(`${funcName}() requires a thread key or an array of keys`, ctx);
+            if (args.length > 2) throw this.createError(`${funcName}() takes at most 2 arguments`, ctx);
+            // spec v0.40.0: one key, or an array of keys, stopped in one call — all at the same moment
+            const keys = Array.isArray(args[0]) ? args[0] : [args[0]];
+            if (keys.length === 0) throw this.createError(`${funcName}() requires at least one thread key`, ctx);
             const targets = [];
-            for (const a of args) {
+            for (const a of keys) {
                 let key;
                 if (typeof a === 'string') key = a;
                 else if (this._isIntValue(a)) key = this.functions['TO_STRING'](a);   // as `thread 42:` makes "42"
@@ -3284,7 +3297,13 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
                 if (!target) throw this.createError(`${funcName}() no thread '${key}' in this multi block`, ctx);
                 targets.push(target);
             }
-            for (const target of targets) this._scheduler.stopThread(target, funcName === 'KILL_THREAD');
+            // The stop's message: the reason given (coerced like FAIL's), else who asked. A reason
+            // also reaches the threads of the blocks the named threads wait at.
+            const reason = args.length > 1 ? this.functions['TO_STRING'](args[1]) : null;
+            const message = reason !== null ? reason
+                : this.activeThread?.inMonitorContext ? 'Stopped by the monitor'
+                : `Stopped by thread '${this.activeThread._resultKeyName}'`;
+            for (const target of targets) this._scheduler.stopThread(target, funcName === 'KILL_THREAD', message, reason);
             return {};
         }
 
@@ -3296,7 +3315,7 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
         }
 
         // Built-in function. Its error carries the position of the call (spec v0.37.0), and so
-        // does a host function's exception, so the script's `on error` sees it.
+        // does a host function's exception, so the script's `onerror` sees it.
         if (this.functions[funcName]) {
             let result;
             try {
@@ -3681,7 +3700,7 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
             if (e instanceof ReturnException) {
                 return e.value;
             }
-            // STOP_THREAD ended the thread (spec v0.39.0): its function's `on stop` block runs
+            // STOP_THREAD ended the thread (spec v0.39.0): its function's `onstop` block runs
             // here, before the finally, in the scope the stop left; KILL_THREAD runs none.
             if (e?.name === 'ThreadStop' && !e.kill && funcDef.onStop) yield* this._runOnStop(funcDef.onStop);
             throw e;
@@ -3690,10 +3709,14 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
         }
     }
 
-    // A thread's `on stop` block (spec v0.39.0). What it returns is the entry's value. KILL_THREAD
+    // A thread's `onstop` block (spec v0.39.0). What it returns is the entry's value. KILL_THREAD
     // ends it, and an error ends it, reported as a worker's; the entry stays "stopped" either way.
     *_runOnStop(onStop) {
         const thread = this.activeThread;
+        if (onStop.name) {
+            // `onstop s do` names the stop (spec v0.40.0): a local of the function
+            this._bindName(onStop.name.text, { message: thread.stopMessage || 'Stopped' });
+        }
         try {
             yield* this.visitBlock(onStop.block());
         } catch (e) {
@@ -3707,11 +3730,7 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
     }
 }
 
-// `on stop` (spec v0.39.0) — the one `on` statement a function body may end with.
-function isOnStop(statement) {
-    return statement instanceof ProperTeeParser.ErrorHandlerStmtContext
-        && statement.errorHandler().ID().getText() === 'stop';
-}
+
 
 // What an `otherwise` block's statement asks of it (spec v0.37.0): nothing after an expression
 // statement; leaving after a return or a member/element target; a variable target is

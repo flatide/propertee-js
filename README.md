@@ -104,7 +104,7 @@ REPL commands: `.vars` (show variables), `.exit` (quit).
 JSON: the top-level `return` value, else the final `result` global, else `{}` — the value TeeBox
 reports for a run, and the same rule as the Java CLI's `propertee2 --result-only`. stderr output
 (`[THREAD ERROR]`, warnings, a runtime error) is kept, and a runtime error exits 1; after a
-failure the result is the value an `on error` handler returned, when one ran (spec v0.37.0). A result
+failure the result is the value an `onerror` handler returned, when one ran (spec v0.37.0). A result
 always fits JSON: numbers are finite (spec v0.36.0), so arithmetic past the range of numbers is a
 runtime error (`Number overflow: the result is too large to represent`), not an Infinity that JSON
 could not hold. The check of the result stays as a guard (spec v0.32.0). Options go
@@ -202,7 +202,7 @@ checkScript('x = SHEL("echo hi")\n');
 
 Problems carry `kind: 'syntax' | 'load' | 'unknown-function'` with lines and columns counted from
 1, as in the runtime's error report (spec v0.37.0). A `load` problem is a rule the runtime refuses
-a script for before it starts: a misplaced `on error`, a `return` value on a later line, a `break`
+a script for before it starts: a misplaced `onerror`, a `return` value on a later line, a `break`
 or `continue` outside a loop. When syntax problems exist the other checks are skipped (they need a
 clean tree). Hosts that registered external
 functions pass their visitor so those names are recognized:
@@ -252,7 +252,7 @@ check:
 A function registered with `registerExternal` turns any throw into an error Result. For the throw
 to be a runtime error, as in the built-ins, install the function in `visitor.functions` directly:
 whatever it throws is then a runtime error at its call, in a `multi` worker too, so the script's
-`on error` handler sees it (spec v0.37.0). One that throws after calling the scheduler's
+`onerror` handler sees it (spec v0.37.0). One that throws after calling the scheduler's
 `debugStop()` stops the run instead: a stop asked for before an error is the stop's.
 
 A script's numbers are finite since spec v0.36.0, so these checks matter only for values a host

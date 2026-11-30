@@ -158,7 +158,7 @@ else
         FAIL=$((FAIL + 1))
     fi
 
-    # Host-API test (spec v0.37.0): on error as a host sees it, and external Results
+    # Host-API test (spec v0.37.0): onerror as a host sees it, and external Results
     actual=$(node "$SCRIPT_DIR/run_on_error_test.js" 2>&1)
     if [ "$actual" = "OK" ]; then
         printf "${GREEN}PASS${NC} on_error (host API)\n"

@@ -1,6 +1,6 @@
 self: before
-leaf x stopped
+leaf x - Stopped because thread 'o' was stopped
 inner watchdog: stopped x stopped
-outer stopped
+outer - Stopped by thread 's'
 stopped outer
-stopped stopped itself
+stopped Stopped by thread 'me'

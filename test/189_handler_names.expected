@@ -1,0 +1,8 @@
+on error stop true
+watch - Stopped by the monitor - after 1
+quiet: no name needed
+stopped stopped
+Runtime error: Runtime Error at line 48:5: Division by zero
+handler: Division by zero at line 48
+_ERROR: a variable like any other
+passed on: Division by zero

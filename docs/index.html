@@ -924,8 +924,8 @@
                 <button class="ref-chip kw" onclick="insertText('thread')">thread</button>
                 <button class="ref-chip kw" onclick="insertText('return')">return</button>
                 <button class="ref-chip kw" onclick="insertText('otherwise')">otherwise</button>
-                <button class="ref-chip kw" onclick="insertText('on error do')">on error</button>
-                <button class="ref-chip kw" onclick="insertText('on stop do')">on stop</button>
+                <button class="ref-chip kw" onclick="insertText('onerror failure do')">onerror</button>
+                <button class="ref-chip kw" onclick="insertText('onstop how do')">onstop</button>
                 <button class="ref-chip kw" onclick="insertText('debug')">debug</button>
                 <button class="ref-chip kw" onclick="insertText('multi')">multi</button>
                 <button class="ref-chip kw" onclick="insertText('monitor')">monitor</button>
@@ -1266,8 +1266,8 @@ PRINT("Hello, World!")</textarea>
                 { name: 'TIME', sig: 'TIME()', desc: 'Current time of day.', returns: 'A string "HH:MM:SS".', fails: 'Does not fail.', sample: 'PRINT(TIME())', output: '23:16:22', outputNote: 'varies' },
             ]},
             { cat: 'Threads', fns: [
-                { name: 'STOP_THREAD', sig: 'STOP_THREAD(key, ...)', desc: 'End threads of the multi block, in a worker or a monitor (spec v0.39.0). One waiting for its turn under limit never starts; a running one ends at its next stop point — a SLEEP at once — after its function\'s on stop block, which runs in the function\'s scope as the stop left it.', returns: 'The empty object {}. The thread\'s entry becomes {status: "stopped", ok: false, value}: what its on stop block returned, or {}.', fails: 'Runtime error outside a multi worker or monitor, for a key that names no thread of the block, or for a key that is not a string or an integer.', sample: 'function count() do\n    i = 0\n    loop true infinite do\n        i = i + 1\n        SLEEP(100)\n    end\n    on stop do\n        return i\n    end\nend\nfunction boss() do\n    SLEEP(250)\n    STOP_THREAD("c")\nend\nmulti r do\n    thread c: count()\n    thread b: boss()\nend\nPRINT(r.c.status, r.c.value)', output: 'stopped 3' },
-                { name: 'KILL_THREAD', sig: 'KILL_THREAD(key, ...)', desc: 'End threads of the multi block as STOP_THREAD does, without their on stop blocks; a block that is running is ended too (spec v0.39.0).', returns: 'The empty object {}. The entry reads "stopped", with the value {}.', fails: 'As STOP_THREAD.', sample: 'function w() do\n    SLEEP(5000)\n    on stop do\n        PRINT("not printed: KILL_THREAD runs no block")\n    end\nend\nfunction boss() do\n    SLEEP(100)\n    KILL_THREAD("w")\nend\nmulti r do\n    thread w: w()\n    thread b: boss()\nend\nPRINT(r.w.status, r.w.value)', output: 'stopped {}' },
+                { name: 'STOP_THREAD', sig: 'STOP_THREAD(keys, [reason])', desc: 'End threads of the multi block, in a worker or a monitor (spec v0.39.0). keys is one key or an array of keys (spec v0.40.0), all stopped in the one call. One waiting for its turn under limit never starts; a running one ends at its next stop point — a SLEEP at once — after its function\'s onstop block, which runs in the function\'s scope as the stop left it. reason is the stop\'s message: onstop how do reads it as how.message.', returns: 'The empty object {}. The thread\'s entry becomes {status: "stopped", ok: false, value}: what its onstop block returned, else the stop\'s message — the reason, or who stopped it.', fails: 'Runtime error outside a multi worker or monitor, for a key that names no thread of the block, a key that is not a string or an integer, an empty array, or more than 2 arguments.', sample: 'function count() do\n    i = 0\n    loop true infinite do\n        i = i + 1\n        SLEEP(100)\n    end\n    onstop how do\n        PRINT("count:", how.message)\n        return i\n    end\nend\nfunction boss() do\n    SLEEP(250)\n    STOP_THREAD("c", "enough")\nend\nmulti r do\n    thread c: count()\n    thread b: boss()\nend\nPRINT(r.c.status, r.c.value)', output: 'count: enough\nstopped 3' },
+                { name: 'KILL_THREAD', sig: 'KILL_THREAD(keys, [reason])', desc: 'End threads of the multi block as STOP_THREAD does, without their onstop blocks; a block that is running is ended too (spec v0.39.0). The entry\'s value is the stop\'s message — the reason, or who stopped it.', returns: 'The empty object {}. The entry reads "stopped", its value the stop\'s message.', fails: 'As STOP_THREAD.', sample: 'function w() do\n    SLEEP(5000)\n    onstop do\n        PRINT("not printed: KILL_THREAD runs no block")\n    end\nend\nfunction boss() do\n    SLEEP(100)\n    KILL_THREAD("w", "not needed")\nend\nmulti r do\n    thread w: w()\n    thread b: boss()\nend\nPRINT(r.w.status, r.w.value)', output: 'stopped not needed' },
             ]},
             { cat: 'Environment', fns: [
                 { name: 'ENV', sig: 'ENV(name, [default])', desc: 'Read an environment variable. (Playground seeds USER/HOME/LANG/PT_ENV.)', returns: 'The variable value (string); else default; else {} when unset and no default.', fails: 'A missing variable is NOT a failure (returns default or {}). Runtime error only if name is not a string.', sample: 'PRINT(ENV("USER"))\nPRINT(ENV("REGION", "us-east-1"))', output: 'player\nus-east-1' },
@@ -2850,7 +2850,7 @@ PRINT("parallel:", totals.a.value, totals.b.value)`
 
                 const visitor = new ProperTeeCustomVisitor(properties, {}, ioStreams, options);
                 installPlaygroundPlatform(visitor);
-                // an `on error` handler's output follows the error, reported here first (spec v0.37.0)
+                // an `onerror` handler's output follows the error, reported here first (spec v0.37.0)
                 visitor.failureReporter = (e) => appendOutput(runtimeErrorText(e) + '\n', '#f38ba8');
                 if (reportUnknownFunctions(visitor, tree)) return;
                 const scheduler = new Scheduler(visitor);
@@ -3058,7 +3058,7 @@ PRINT("parallel:", totals.a.value, totals.b.value)`
 
                 const visitor = new ProperTeeCustomVisitor(properties, {}, ioStreams, options);
                 installPlaygroundPlatform(visitor);
-                // an `on error` handler's output follows the error, reported here first (spec v0.37.0)
+                // an `onerror` handler's output follows the error, reported here first (spec v0.37.0)
                 visitor.failureReporter = (e) => appendOutput(runtimeErrorText(e) + '\n', '#f38ba8');
                 if (reportUnknownFunctions(visitor, tree)) return;
                 const scheduler = new Scheduler(visitor);
@@ -3093,7 +3093,7 @@ PRINT("parallel:", totals.a.value, totals.b.value)`
                     const errLines = parseErrorLines(e.message);
                     if (errLines.length > 0) highlightErrorLines(errLines);
                     console.error(e);
-                    // a stop while the `on error` handler ran: the run stays failed
+                    // a stop while the `onerror` handler ran: the run stays failed
                     if (e.handler && e.handler.kind === 'stopped') appendOutput('Execution stopped.\n', '#d97706');
                 } else {
                     appendOutput('Execution stopped.\n', '#d97706');
@@ -3123,7 +3123,7 @@ PRINT("parallel:", totals.a.value, totals.b.value)`
         // Syntax highlighting
         function highlightSyntax(code) {
             var builtins = 'PRINT|PRINTF|FORMAT|TEXT|ALIGN_LEFT|ALIGN_RIGHT|ALIGN_CENTER|SUM|MAX|MIN|ABS|FLOOR|CEIL|ROUND|TRUNC|LEN|TO_NUMBER|TO_STRING|TYPE_OF|SLEEP|PUSH|POP|CONCAT|SLICE|CHARS|SPLIT|WORDS|JOIN|SUBSTRING|UPPERCASE|LOWERCASE|TRIM|CONTAINS|STARTS_WITH|ENDS_WITH|FIND|FIND_FIRST|FIND_LAST|MATCHES|REGEX_FIND|REGEX_FIND_ALL|REPLACE|HAS_KEY|GET|KEYS|VALUES|ENTRIES|MERGE|REMOVE_KEY|SORT|SORT_DESC|SORT_BY|SORT_BY_DESC|REVERSE|RANDOM|MILTIME|DATE|TIME|STOP_THREAD|KILL_THREAD|JSON_PARSE|JSON_FORMAT|ENV|FILE_EXISTS|FILE_INFO|READ_FILE|READ_LINES|FILE_LINES|READ_JSON_FILE|WRITE_JSON_FILE|WRITE_FILE|WRITE_LINES|APPEND_FILE|MKDIR|LIST_DIR|LIST_DIR_NAMES|DELETE_FILE|HTTP_GET|HTTP_POST|HTTP|SHELL|SHELL_CTX|FAIL|UNWRAP|OK|ERR|IS_RESULT';
-            var keywords = 'if|then|elseif|else|end|loop|in|do|infinite|limit|break|continue|return|debug|function|thread|multi|monitor|on|otherwise|and|or|not';
+            var keywords = 'if|then|elseif|else|end|loop|in|do|infinite|limit|break|continue|return|debug|function|thread|multi|monitor|onerror|onstop|otherwise|and|or|not';
             var pattern = new RegExp(
                 '(\\/\\*[\\s\\S]*?\\*\\/)'                         // block comments
                 + '|(\\/\\/[^\\n]*)'                               // line comments

@@ -1,4 +1,4 @@
-counted 4
+counted 4 - Stopped by thread 'j'
 job goes on
 stopped false 4
 done done
@@ -8,6 +8,6 @@ start 2
 start 5
 1 done 1
 2 done 2
-3 stopped {}
-4 stopped {}
+3 stopped Stopped by thread '1'
+4 stopped Stopped by thread '1'
 5 done 5

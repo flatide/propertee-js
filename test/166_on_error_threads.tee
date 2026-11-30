@@ -1,7 +1,7 @@
 // spec v0.37.0: a worker's error stays its entry and does not run the handler; an error in a
 // `multi` setup does
-on error do
-    PRINT("handler:", _ERROR.message)
+onerror e do
+    PRINT("handler:", e.message)
 end
 function bad() do
     return 1 / 0

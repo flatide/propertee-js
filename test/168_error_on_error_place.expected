@@ -1,1 +1,1 @@
-Runtime error: Runtime Error at line 2:1: 'on error' must come right after the imports
+Runtime error: Runtime Error at line 2:1: 'onerror' must come right after the imports

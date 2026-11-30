@@ -84,24 +84,30 @@ function expectEqual(label, actual, expected) {
         { kind: 'load', line: 5, column: 1, message: "'break' must be inside a loop" }
     ]);
     expectEqual('a handler right after the imports is fine',
-        checkScript('on error do\n    PRINT(_ERROR.message)\nend\nPRINT(1)\n').ok, true);
+        checkScript('onerror e do\n    PRINT(e.message)\nend\nPRINT(1)\n').ok, true);
     expectEqual('a syntax error counts from 1',
         checkScript('x = (1\n').problems[0].column >= 1, true);
 }
 
-// 9. `on stop` (spec v0.39.0) stands at the end of a function body, once; `on` takes `error` or `stop`.
+// 9. `onstop` (spec v0.39.0) stands at the end of a function body, once; since spec v0.40.0 the
+//    two-word forms are syntax errors.
 {
-    expectEqual('on stop at the end of a function',
-        checkScript('function f() do\n    PRINT(1)\n    on stop do\n        STOP_THREAD("x")\n    end\nend\n').ok, true);
-    expectEqual('on stop placement', checkScript(
-        'on stop do\nend\nfunction f() do\n    if true then\n        on stop do\n        end\n    end\nend\n'
-        + 'function g() do\n    on stop do\n    end\n    on stop do\n    end\nend\n'
-        + 'function h() do\n    on finish do\n    end\nend\n').problems, [
-        { kind: 'load', line: 1, column: 1, message: "'on stop' must come at the end of a function" },
-        { kind: 'load', line: 5, column: 9, message: "'on stop' must come at the end of a function" },
-        { kind: 'load', line: 10, column: 5, message: "A function can have only one 'on stop'" },
-        { kind: 'load', line: 16, column: 8, message: "Expected 'error' or 'stop' after 'on'" }
+    expectEqual('onstop at the end of a function',
+        checkScript('function f() do\n    PRINT(1)\n    onstop s do\n        STOP_THREAD("x")\n    end\nend\n').ok, true);
+    expectEqual('onstop placement', checkScript(
+        'onstop do\nend\nfunction f() do\n    if true then\n        onstop do\n        end\n    end\nend\n'
+        + 'function g() do\n    onstop do\n    end\n    onstop do\n    end\nend\n').problems, [
+        { kind: 'load', line: 1, column: 1, message: "'onstop' must come at the end of a function" },
+        { kind: 'load', line: 5, column: 9, message: "'onstop' must come at the end of a function" },
+        { kind: 'load', line: 10, column: 5, message: "A function can have only one 'onstop'" }
     ]);
+    for (const old of ['on error do\n    PRINT(1)\nend\n', 'function h() do\n    on stop do\n    end\nend\n',
+                       'on test do\nend\n']) {
+        const r = checkScript(old);
+        expectEqual('two-word form is a syntax error: ' + JSON.stringify(old),
+            r.problems.length > 0 && r.problems[0].kind === 'syntax', true);
+    }
+    expectEqual('on is a name again', checkScript('on = 1\nconfig = {"on": true}\nPRINT(on, config.on)\n').ok, true);
 }
 
 if (failures > 0) process.exit(1);

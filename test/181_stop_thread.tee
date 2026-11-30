@@ -1,14 +1,14 @@
 // spec v0.39.0: STOP_THREAD ends threads of the block. A running one ends at its next stop point
-// (a SLEEP at once), after its function's `on stop` block; what the block returns is the entry's
-// value, and the entry reads "stopped" with ok false.
+// (a SLEEP at once), after its function's `onstop` block, whose name tells who stopped it; what
+// the block returns is the entry's value, and the entry reads "stopped" with ok false.
 function counter() do
     i = 0
     loop true infinite do
         i = i + 1
         SLEEP(200)
     end
-    on stop do
-        PRINT("counted", i)
+    onstop s do
+        PRINT("counted", i, "-", s.message)
         return i
     end
 end
@@ -37,7 +37,7 @@ function step(n) do
     PRINT("start", n)
     SLEEP(100 * n)
     if n == 1 then
-        STOP_THREAD(3, "4")
+        STOP_THREAD([3, "4"])
     end
     return n
 end
