@@ -6,8 +6,24 @@ const ThreadState = {
     WAITING: 'WAITING',      // Waiting for child threads (SPAWN_THREADS)
     BLOCKED: 'BLOCKED',      // Waiting for async external function
     COMPLETED: 'COMPLETED',
-    ERROR: 'ERROR'
+    ERROR: 'ERROR',
+    STOPPED: 'STOPPED'       // ended by another thread: STOP_THREAD / KILL_THREAD (spec v0.39.0)
 };
+
+// One thread ended by another (spec v0.39.0), thrown into its generator by the scheduler at a
+// stop point. STOP runs the thread function's `on stop` block, KILL does not. Its message does not
+// start with "Runtime Error", so no script-error handling takes it for one; the visitor knows it
+// by its name.
+class ThreadStop extends Error {
+    static STOP = 1;
+    static KILL = 2;
+
+    constructor(kind) {
+        super(kind === ThreadStop.KILL ? 'Thread killed' : 'Thread stopped');
+        this.name = 'ThreadStop';
+        this.kill = kind === ThreadStop.KILL;
+    }
+}
 
 class ThreadContext {
     constructor(id, name, generator, globalSnapshot = null, moduleSnapshots = null, currentModule = null) {
@@ -68,6 +84,21 @@ class ThreadContext {
         // an async/worker yield inheriting another logical thread's last line.
         this.debugLine = null;
         this.debugSourceId = null;
+
+        // Stopping (spec v0.39.0): the strongest stop asked for, and the one already thrown — a
+        // STOP is thrown once and the `on stop` block runs; a KILL after it ends the block.
+        this.stopRequest = 0;
+        this.stopHandled = 0;
+        this.stopValue = undefined;   // what its `on stop` block returned
+    }
+
+    pendingStop() {
+        return this.stopRequest > this.stopHandled ? this.stopRequest : 0;
+    }
+
+    isEnded() {
+        return this.state === ThreadState.COMPLETED || this.state === ThreadState.ERROR
+            || this.state === ThreadState.STOPPED;
     }
 
     // --- Scope management ---
@@ -160,6 +191,11 @@ class ThreadContext {
         this.error = error;
     }
 
+    markStopped(value) {
+        this.state = ThreadState.STOPPED;
+        this.result = value;
+    }
+
     // Check if a sleeping thread should wake up
     shouldWake(now) {
         return this.state === ThreadState.SLEEPING &&
@@ -181,4 +217,4 @@ class ThreadContext {
     }
 }
 
-export { ThreadContext, ThreadState };
+export { ThreadContext, ThreadState, ThreadStop };

@@ -71,7 +71,7 @@ function expectEqual(label, actual, expected) {
 {
     const names = new ProperTeeCustomVisitor({}, {}, { stdout() {}, stderr() {} }, {}).knownFunctionNames();
     expectEqual('dispatched names present',
-        ['FAIL', 'UNWRAP', 'PRINT', 'PRINTF', 'SLEEP'].every(n => names.includes(n)), true);
+        ['FAIL', 'UNWRAP', 'PRINT', 'PRINTF', 'SLEEP', 'STOP_THREAD', 'KILL_THREAD'].every(n => names.includes(n)), true);
     expectEqual('catalog sample present',
         ['ALIGN_LEFT', 'CONTAINS', 'FILE_LINES', 'FORMAT', 'JSON_PARSE', 'LIST_DIR_NAMES', 'SHELL', 'TEXT', 'TRUNC', 'TYPE_OF'].every(n => names.includes(n)), true);
 }
@@ -87,6 +87,21 @@ function expectEqual(label, actual, expected) {
         checkScript('on error do\n    PRINT(_ERROR.message)\nend\nPRINT(1)\n').ok, true);
     expectEqual('a syntax error counts from 1',
         checkScript('x = (1\n').problems[0].column >= 1, true);
+}
+
+// 9. `on stop` (spec v0.39.0) stands at the end of a function body, once; `on` takes `error` or `stop`.
+{
+    expectEqual('on stop at the end of a function',
+        checkScript('function f() do\n    PRINT(1)\n    on stop do\n        STOP_THREAD("x")\n    end\nend\n').ok, true);
+    expectEqual('on stop placement', checkScript(
+        'on stop do\nend\nfunction f() do\n    if true then\n        on stop do\n        end\n    end\nend\n'
+        + 'function g() do\n    on stop do\n    end\n    on stop do\n    end\nend\n'
+        + 'function h() do\n    on finish do\n    end\nend\n').problems, [
+        { kind: 'load', line: 1, column: 1, message: "'on stop' must come at the end of a function" },
+        { kind: 'load', line: 5, column: 9, message: "'on stop' must come at the end of a function" },
+        { kind: 'load', line: 10, column: 5, message: "A function can have only one 'on stop'" },
+        { kind: 'load', line: 16, column: 8, message: "Expected 'error' or 'stop' after 'on'" }
+    ]);
 }
 
 if (failures > 0) process.exit(1);

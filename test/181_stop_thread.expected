@@ -1,0 +1,13 @@
+counted 4
+job goes on
+stopped false 4
+done done
+a stopped entry takes the fallback
+start 1
+start 2
+start 5
+1 done 1
+2 done 2
+3 stopped {}
+4 stopped {}
+5 done 5

@@ -1,0 +1,11 @@
+// spec v0.39.0: a function can have only one `on stop`
+function f() do
+    PRINT("work")
+    on stop do
+        PRINT("first")
+    end
+    on stop do
+        PRINT("second")
+    end
+end
+PRINT("never")

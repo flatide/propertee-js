@@ -614,12 +614,12 @@ function matchObject(match) {
 }
 
 // Interpreter-dispatched names cannot be replaced by host registrations (spec v0.13.0; PRINTF
-// since v0.30.0).
-const INTERPRETER_DISPATCHED = new Set(['PRINT', 'PRINTF', 'SLEEP', 'FAIL', 'UNWRAP']);
+// since v0.30.0, STOP_THREAD/KILL_THREAD since v0.39.0).
+const INTERPRETER_DISPATCHED = new Set(['PRINT', 'PRINTF', 'SLEEP', 'FAIL', 'UNWRAP', 'STOP_THREAD', 'KILL_THREAD']);
 function requireReplaceableName(name) {
     if (INTERPRETER_DISPATCHED.has(name)) {
         throw new Error(`Cannot register an external function named '${name}': ` +
-            'interpreter-dispatched names (PRINT, PRINTF, SLEEP, FAIL, UNWRAP) cannot be replaced');
+            'interpreter-dispatched names (PRINT, PRINTF, SLEEP, FAIL, UNWRAP, STOP_THREAD, KILL_THREAD) cannot be replaced');
     }
     return name;
 }
@@ -1475,7 +1475,21 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
         const report = (message, token) => out.push({ message, line: token.line, column: token.column });
         const statements = tree.statement();
         const placed = statements.length > 0 && statements[0] instanceof ProperTeeParser.ErrorHandlerStmtContext
-            ? statements[0].errorHandler() : null;
+            && statements[0].errorHandler().ID().getText() === 'error' ? statements[0].errorHandler() : null;
+        // Where `on stop` may stand (spec v0.39.0): the last statement of a function body, once.
+        const onStopPlacement = (h) => {
+            const stmt = h.parentCtx;
+            const body = stmt?.parentCtx;
+            if (stmt instanceof ProperTeeParser.ErrorHandlerStmtContext
+                    && body instanceof ProperTeeParser.BlockContext
+                    && body.parentCtx instanceof ProperTeeParser.FunctionDefContext) {
+                const stmts = body.statement();
+                const last = stmts[stmts.length - 1];
+                if (last === stmt) return null;
+                if (isOnStop(last)) return "A function can have only one 'on stop'";
+            }
+            return "'on stop' must come at the end of a function";
+        };
         const sameLine = (keyword, value) => {
             if (value && value.start.line !== keyword.line) {
                 report("The value of 'return' must start on the same line", keyword);
@@ -1484,11 +1498,18 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
         const walk = (t, loopsAround) => {
             let loops = loopsAround;
             if (t instanceof ProperTeeParser.ErrorHandlerContext) {
-                if (t !== placed) {
-                    report(placed ? "A script can have only one 'on error'"
-                        : "'on error' must come right after the imports", t.K_ON().symbol);
+                const word = t.ID().getText();
+                if (word === 'error') {
+                    if (t !== placed) {
+                        report(placed ? "A script can have only one 'on error'"
+                            : "'on error' must come right after the imports", t.K_ON().symbol);
+                    }
+                } else if (word === 'stop') {
+                    const misplaced = onStopPlacement(t);
+                    if (misplaced) report(misplaced, t.K_ON().symbol);
+                } else {
+                    report("Expected 'error' or 'stop' after 'on'", t.ID().symbol);
                 }
-                if (t.ID().getText() !== 'error') report("Expected 'error' after 'on'", t.ID().symbol);
             } else if (t instanceof ProperTeeParser.BreakStmtContext || t instanceof ProperTeeParser.FallbackBreakContext) {
                 if (loops === 0) report("'break' must be inside a loop", t.K_BREAK().symbol);
             } else if (t instanceof ProperTeeParser.ContinueStmtContext || t instanceof ProperTeeParser.FallbackContinueContext) {
@@ -1534,7 +1555,7 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
     // Every ALL-CAPS name callable on this instance: the built-in catalog and host-registered
     // externals (registerExternal/registerExternalAsync write into the same `functions` table),
     // plus the interpreter-dispatched FAIL/UNWRAP (spec v0.10.0 — dispatched for line:col errors,
-    // never in the table). Wiring-independent: a bare visitor enumerates the full default set.
+    // never in the table) and STOP_THREAD/KILL_THREAD (spec v0.39.0). Wiring-independent: a bare visitor enumerates the full default set.
     /** Host entry for `_ARGS` (spec v0.20.0) — ignored when a props key named _ARGS was supplied. */
     setArgs(args) {
         if (this._argsFromProps || !args) return;
@@ -1542,7 +1563,7 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
     }
 
     knownFunctionNames() {
-        const names = new Set(['FAIL', 'UNWRAP']);
+        const names = new Set(['FAIL', 'UNWRAP', 'STOP_THREAD', 'KILL_THREAD']);
         for (const name of Object.keys(this.functions)) {
             if (/^[A-Z][A-Z0-9_]*$/.test(name)) names.add(name);
         }
@@ -1959,7 +1980,11 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
         }
         const params = ctx.parameterList()
             ? ctx.parameterList().ID().map(id => id.getText()) : [];
-        return { params, body: ctx.block(), module };
+        // The `on stop` block the body ends with (spec v0.39.0; the load checks placed it)
+        const stmts = ctx.block().statement();
+        const last = stmts[stmts.length - 1];
+        const onStop = isOnStop(last) ? last.errorHandler() : null;
+        return { params, body: ctx.block(), module, onStop };
     }
 
     *visitBlock(ctx) {
@@ -3243,6 +3268,26 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
                 args.length > 1 ? this.functions['TO_STRING'](args[1]) + ': ' + valueText : valueText, ctx);
         }
 
+        // STOP_THREAD / KILL_THREAD (spec v0.39.0): end threads of the block the caller belongs
+        // to — a worker's or a monitor's. Every key is checked before any thread is touched.
+        if (funcName === 'STOP_THREAD' || funcName === 'KILL_THREAD') {
+            const block = this._scheduler ? this._scheduler.blockOf(this.activeThread) : null;
+            if (!block) throw this.createError(`${funcName}() can only be used in a multi worker or monitor`, ctx);
+            if (args.length === 0) throw this.createError(`${funcName}() requires at least one thread key`, ctx);
+            const targets = [];
+            for (const a of args) {
+                let key;
+                if (typeof a === 'string') key = a;
+                else if (this._isIntValue(a)) key = this.functions['TO_STRING'](a);   // as `thread 42:` makes "42"
+                else throw this.createError(`${funcName}() keys must be strings or integers`, ctx);
+                const target = block.get(key);
+                if (!target) throw this.createError(`${funcName}() no thread '${key}' in this multi block`, ctx);
+                targets.push(target);
+            }
+            for (const target of targets) this._scheduler.stopThread(target, funcName === 'KILL_THREAD');
+            return {};
+        }
+
         // SLEEP's argument errors carry the call site's line:col too, as in the reference runtime
         // (spec v0.36.0); the builtin table entry still makes the scheduler command.
         if (funcName === 'SLEEP') {
@@ -3636,11 +3681,36 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
             if (e instanceof ReturnException) {
                 return e.value;
             }
+            // STOP_THREAD ended the thread (spec v0.39.0): its function's `on stop` block runs
+            // here, before the finally, in the scope the stop left; KILL_THREAD runs none.
+            if (e?.name === 'ThreadStop' && !e.kill && funcDef.onStop) yield* this._runOnStop(funcDef.onStop);
             throw e;
         } finally {
             scopeStack.pop();
         }
     }
+
+    // A thread's `on stop` block (spec v0.39.0). What it returns is the entry's value. KILL_THREAD
+    // ends it, and an error ends it, reported as a worker's; the entry stays "stopped" either way.
+    *_runOnStop(onStop) {
+        const thread = this.activeThread;
+        try {
+            yield* this.visitBlock(onStop.block());
+        } catch (e) {
+            if (e instanceof ReturnException) thread.stopValue = e.value;
+            else if (e?.name === 'ThreadStop') thread.stopValue = {};
+            else if (this._isScriptError(e)) {
+                this.stderr('[THREAD ERROR]', e.message);
+                thread.stopValue = {};
+            } else throw e;
+        }
+    }
+}
+
+// `on stop` (spec v0.39.0) — the one `on` statement a function body may end with.
+function isOnStop(statement) {
+    return statement instanceof ProperTeeParser.ErrorHandlerStmtContext
+        && statement.errorHandler().ID().getText() === 'stop';
 }
 
 // What an `otherwise` block's statement asks of it (spec v0.37.0): nothing after an expression

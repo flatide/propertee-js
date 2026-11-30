@@ -1,0 +1,9 @@
+// spec v0.39.0: `on stop` is the last statement of a function body — anywhere else the script is
+// refused at load
+function f() do
+    on stop do
+        PRINT("cleanup")
+    end
+    PRINT("work")
+end
+PRINT("never")

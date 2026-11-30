@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Host-API test (spec v0.13.0): interpreter-dispatched names (PRINT, PRINTF, SLEEP, FAIL, UNWRAP)
-// cannot be replaced — registering an external under one of them throws at registration time.
+// Host-API test (spec v0.13.0): interpreter-dispatched names (PRINT, PRINTF, SLEEP, FAIL, UNWRAP,
+// and STOP_THREAD/KILL_THREAD since spec v0.39.0) cannot be replaced — registering an external under one of them throws at registration time.
 // Prints "OK" when every case behaves.
 import ProperTeeCustomVisitor from '../ProperTeeCustomVisitor.js';
 
@@ -11,7 +11,7 @@ const visitor = new ProperTeeCustomVisitor({}, {}, {
 
 const failures = [];
 
-for (const name of ['PRINT', 'PRINTF', 'SLEEP', 'FAIL', 'UNWRAP']) {
+for (const name of ['PRINT', 'PRINTF', 'SLEEP', 'FAIL', 'UNWRAP', 'STOP_THREAD', 'KILL_THREAD']) {
     try {
         visitor.registerExternal(name, () => 1);
         failures.push(`registerExternal(${name}) did not throw`);

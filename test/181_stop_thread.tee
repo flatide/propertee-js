@@ -1,0 +1,53 @@
+// spec v0.39.0: STOP_THREAD ends threads of the block. A running one ends at its next stop point
+// (a SLEEP at once), after its function's `on stop` block; what the block returns is the entry's
+// value, and the entry reads "stopped" with ok false.
+function counter() do
+    i = 0
+    loop true infinite do
+        i = i + 1
+        SLEEP(200)
+    end
+    on stop do
+        PRINT("counted", i)
+        return i
+    end
+end
+
+function job() do
+    SLEEP(700)
+    STOP_THREAD("c")
+    SLEEP(200)
+    PRINT("job goes on")
+    return "done"
+end
+
+multi result do
+    thread c: counter()
+    thread j: job()
+end
+PRINT(result.c.status, result.c.ok, result.c.value)
+PRINT(result.j.status, result.j.value)
+n = result.c otherwise "a stopped entry takes the fallback"
+PRINT(n)
+
+// Under limit, a thread stopped while it waits for its turn never starts and takes no slot: the
+// next waiting thread is admitted when a running one ends. An integer key names the thread whose
+// key is its digits, as the string of those digits does.
+function step(n) do
+    PRINT("start", n)
+    SLEEP(100 * n)
+    if n == 1 then
+        STOP_THREAD(3, "4")
+    end
+    return n
+end
+multi r limit 2 do
+    thread 1: step(1)
+    thread 2: step(2)
+    thread 3: step(3)
+    thread 4: step(4)
+    thread 5: step(5)
+end
+loop k, e in r do
+    PRINT(k, e.status, e.value)
+end

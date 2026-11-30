@@ -1,0 +1,12 @@
+[THREAD ERROR] Runtime Error at line 9:5: STOP_THREAD() no thread 'zzz' in this multi block
+[THREAD ERROR] Runtime Error at line 12:5: STOP_THREAD() keys must be strings or integers
+[THREAD ERROR] Runtime Error at line 15:5: KILL_THREAD() keys must be strings or integers
+[THREAD ERROR] Runtime Error at line 18:5: KILL_THREAD() requires at least one thread key
+[THREAD ERROR] Runtime Error at line 21:5: STOP_THREAD() no thread 'nope' in this multi block
+w done w finished
+noThread error Runtime Error at line 9:5: STOP_THREAD() no thread 'zzz' in this multi block
+decimalKey error Runtime Error at line 12:5: STOP_THREAD() keys must be strings or integers
+objectKey error Runtime Error at line 15:5: KILL_THREAD() keys must be strings or integers
+noKey error Runtime Error at line 18:5: KILL_THREAD() requires at least one thread key
+oneBadKey error Runtime Error at line 21:5: STOP_THREAD() no thread 'nope' in this multi block
+Runtime error: Runtime Error at line 35:5: STOP_THREAD() can only be used in a multi worker or monitor

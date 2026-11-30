@@ -1,0 +1,37 @@
+// spec v0.39.0: STOP_THREAD and KILL_THREAD errors. Every key is checked before any thread is
+// touched, so the last worker stops nothing. Outside a worker or a monitor — here a multi setup
+// on the main thread — they are a runtime error.
+function w() do
+    SLEEP(300)
+    return "w finished"
+end
+function noThread() do
+    STOP_THREAD("zzz")
+end
+function decimalKey() do
+    STOP_THREAD(1.5)
+end
+function objectKey() do
+    KILL_THREAD({})
+end
+function noKey() do
+    KILL_THREAD()
+end
+function oneBadKey() do
+    STOP_THREAD("w", "nope")
+end
+multi r do
+    thread w: w()
+    thread noThread: noThread()
+    thread decimalKey: decimalKey()
+    thread objectKey: objectKey()
+    thread noKey: noKey()
+    thread oneBadKey: oneBadKey()
+end
+loop k, e in r do
+    PRINT(k, e.status, e.value)
+end
+multi do
+    STOP_THREAD("x")
+end
+PRINT("never")

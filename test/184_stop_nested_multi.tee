@@ -1,0 +1,44 @@
+// spec v0.39.0: a thread waiting at a multi block of its own passes the stop to that block's
+// workers and ends once they have; the block's watchdog runs its final iteration, and the block's
+// result variable is not set. A worker that names itself ends right after the call.
+function leaf(name) do
+    SLEEP(1000)
+    on stop do
+        PRINT("leaf", name, "stopped")
+        return name
+    end
+end
+function outer() do
+    multi inner limit 1 do
+        thread x: leaf("x")
+        thread y: leaf("y")
+    monitor 50
+        if inner.x.status != "running" and inner.y.status != "running" then
+            PRINT("inner watchdog:", inner.x.status, inner.x.value.returnValue, inner.y.status)
+        end
+    end
+    PRINT("never: the stop ends outer at its multi block")
+    on stop do
+        PRINT("outer stopped")
+        return "outer"
+    end
+end
+function selfStop() do
+    PRINT("self: before")
+    STOP_THREAD("me")
+    PRINT("never: it ended right after the call")
+    on stop do
+        return "stopped itself"
+    end
+end
+function stopper() do
+    SLEEP(200)
+    STOP_THREAD("o")
+end
+multi r do
+    thread o: outer()
+    thread me: selfStop()
+    thread s: stopper()
+end
+PRINT(r.o.status, r.o.value)
+PRINT(r.me.status, r.me.value)

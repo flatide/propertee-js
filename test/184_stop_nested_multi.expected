@@ -1,0 +1,6 @@
+self: before
+leaf x stopped
+inner watchdog: stopped x stopped
+outer stopped
+stopped outer
+stopped stopped itself

@@ -5159,8 +5159,24 @@ const ThreadState = {
     WAITING: 'WAITING',      // Waiting for child threads (SPAWN_THREADS)
     BLOCKED: 'BLOCKED',      // Waiting for async external function
     COMPLETED: 'COMPLETED',
-    ERROR: 'ERROR'
+    ERROR: 'ERROR',
+    STOPPED: 'STOPPED'       // ended by another thread: STOP_THREAD / KILL_THREAD (spec v0.39.0)
 };
+
+// One thread ended by another (spec v0.39.0), thrown into its generator by the scheduler at a
+// stop point. STOP runs the thread function's `on stop` block, KILL does not. Its message does not
+// start with "Runtime Error", so no script-error handling takes it for one; the visitor knows it
+// by its name.
+class ThreadStop extends Error {
+    static STOP = 1;
+    static KILL = 2;
+
+    constructor(kind) {
+        super(kind === ThreadStop.KILL ? 'Thread killed' : 'Thread stopped');
+        this.name = 'ThreadStop';
+        this.kill = kind === ThreadStop.KILL;
+    }
+}
 
 class ThreadContext {
     constructor(id, name, generator, globalSnapshot = null, moduleSnapshots = null, currentModule = null) {
@@ -5221,6 +5237,21 @@ class ThreadContext {
         // an async/worker yield inheriting another logical thread's last line.
         this.debugLine = null;
         this.debugSourceId = null;
+
+        // Stopping (spec v0.39.0): the strongest stop asked for, and the one already thrown — a
+        // STOP is thrown once and the `on stop` block runs; a KILL after it ends the block.
+        this.stopRequest = 0;
+        this.stopHandled = 0;
+        this.stopValue = undefined;   // what its `on stop` block returned
+    }
+
+    pendingStop() {
+        return this.stopRequest > this.stopHandled ? this.stopRequest : 0;
+    }
+
+    isEnded() {
+        return this.state === ThreadState.COMPLETED || this.state === ThreadState.ERROR
+            || this.state === ThreadState.STOPPED;
     }
 
     // --- Scope management ---
@@ -5313,6 +5344,11 @@ class ThreadContext {
         this.error = error;
     }
 
+    markStopped(value) {
+        this.state = ThreadState.STOPPED;
+        this.result = value;
+    }
+
     // Check if a sleeping thread should wake up
     shouldWake(now) {
         return this.state === ThreadState.SLEEPING &&
@@ -5338,6 +5374,7 @@ class ThreadContext {
 
     global.ThreadContext = ThreadContext;
     global.ThreadState = ThreadState;
+    global.ThreadStop = ThreadStop;
 })(typeof window !== 'undefined' ? window : this);
 
 
@@ -5345,6 +5382,7 @@ class ThreadContext {
 (function(global) {
     const ThreadContext = global.ThreadContext;
     const ThreadState = global.ThreadState;
+    const ThreadStop = global.ThreadStop;
 
 // Genuine-Result origin brand (spec v0.10.0) — same registry symbol as the visitor's
 // TEE_RESULT, resolved via Symbol.for so no import (and no bundling-order concern).
@@ -5354,6 +5392,9 @@ class Scheduler {
     constructor(visitor) {
         this.visitor = visitor;
         visitor.stopRequested = () => this._debugMode && this._stopped;
+        visitor._scheduler = this;    // STOP_THREAD / KILL_THREAD (spec v0.39.0)
+        this._resumeFirst = null;     // a thread that stopped itself ends before another runs
+        this._endedBeforeStart = [];  // threads stopped while they waited for their turn
         this.threads = new Map();     // id -> ThreadContext
         this.nextThreadId = 0;
         this.currentThreadId = null;
@@ -5429,6 +5470,12 @@ class Scheduler {
 
     // Select next READY thread (round-robin)
     selectNextThread() {
+        // A thread that named itself in STOP_THREAD ends at once, as the reference runtime's does
+        // at the statement boundary, before another thread runs.
+        const first = this._resumeFirst;
+        this._resumeFirst = null;
+        if (first && first.state === ThreadState.READY && first.pendingStop()) return first;
+
         const ids = Array.from(this.threads.keys()).sort((a, b) => a - b);
         if (ids.length === 0) return null;
 
@@ -5486,12 +5533,55 @@ class Scheduler {
     // Check if any threads are still active (not COMPLETED/ERROR)
     hasActiveThreads() {
         for (const thread of this.threads.values()) {
-            if (thread.state !== ThreadState.COMPLETED &&
-                thread.state !== ThreadState.ERROR) {
-                return true;
+            if (!thread.isEnded()) return true;
+        }
+        return this._endedBeforeStart.length > 0;
+    }
+
+    // ---- stopping a thread (spec v0.39.0) ----
+
+    // The threads STOP_THREAD names, by key: those of the block that started a worker, or of a
+    // monitor's own block. Null on the main thread.
+    blockOf(thread) {
+        const parentId = thread?.inMonitorContext ? thread._monitorParentId : thread?.parentId;
+        if (parentId === null || parentId === undefined) return null;
+        const parent = this.threads.get(parentId);
+        if (!parent || !parent._childIds) return null;
+        const block = new Map();
+        parent._childIds.forEach((cid, i) => block.set(parent._resultKeyNames[i], this.threads.get(cid)));
+        return block;
+    }
+
+    // STOP_THREAD (kill false) or KILL_THREAD (kill true) on one thread.
+    stopThread(thread, kill) {
+        this.requestStop(thread, kill ? ThreadStop.KILL : ThreadStop.STOP);
+    }
+
+    // Ask a thread to stop (STOP) or to be killed (KILL). One waiting for its turn ends now and
+    // never starts; a sleeping one wakes; one waiting at a multi block of its own passes the stop
+    // to that block's workers. A running thread ends at its next step, which throws ThreadStop.
+    requestStop(thread, kind) {
+        if (thread.isEnded() || kind <= thread.stopRequest) return;
+        thread.stopRequest = kind;
+        if (thread._awaitingSlot) {
+            thread._awaitingSlot = false;
+            thread.stopHandled = kind;
+            thread.markStopped({});
+            // Its entry and its parent are settled at the top of the loop: a monitor that stops the
+            // last waiting thread is still in its own iteration, and must finish it first.
+            this._endedBeforeStart.push(thread);
+            return;
+        }
+        if (thread.state === ThreadState.SLEEPING) {
+            thread.sleepUntil = null;
+            thread.markReady();
+        }
+        if (thread.state === ThreadState.WAITING && thread._childIds) {
+            for (const cid of thread._childIds) {
+                const child = this.threads.get(cid);
+                if (child) this.requestStop(child, kind);
             }
         }
-        return false;
     }
 
     // Get the minimum sleep time remaining across sleeping threads
@@ -5609,8 +5699,9 @@ class Scheduler {
         }
     }
 
-    // Notify parent when a child thread completes
-    notifyChildCompleted(childThread) {
+    // Notify parent when a child thread completes. A thread stopped before its turn took no slot,
+    // so it admits no sibling (freesSlot false).
+    notifyChildCompleted(childThread, freesSlot = true) {
         if (childThread.parentId === null) return;
 
         const parent = this.threads.get(childThread.parentId);
@@ -5629,6 +5720,13 @@ class Scheduler {
                         value: childThread.error ? childThread.error.message : 'Unknown thread error',
                         [TEE_RESULT]: true
                     };
+                } else if (childThread.state === ThreadState.STOPPED) {
+                    parent._resultCollection[key] = {
+                        status: "stopped",
+                        ok: false,
+                        value: childThread.result,
+                        [TEE_RESULT]: true
+                    };
                 } else {
                     parent._resultCollection[key] = {
                         status: "done",
@@ -5641,7 +5739,7 @@ class Scheduler {
         }
 
         // spec v0.19.0 `limit K`: the freed slot admits the next waiting sibling, in spawn order
-        if (parent._childIds) {
+        if (freesSlot && parent._childIds) {
             for (const cid of parent._childIds) {
                 const sib = this.threads.get(cid);
                 if (sib && sib._awaitingSlot) { sib._awaitingSlot = false; break; }
@@ -5710,6 +5808,7 @@ class Scheduler {
         monitorThread.scopeStack.push(iterationScope);
         monitorThread.inThreadContext = true;
         monitorThread.inMonitorContext = true;
+        monitorThread._monitorParentId = monitor.parentThreadId;   // its block, for STOP_THREAD
 
         // Set the active thread to the monitor thread
         const prevActiveThread = this.visitor.activeThread;
@@ -5803,6 +5902,10 @@ class Scheduler {
             // Check debug stop signal
             if (this._debugMode && this._stopped) break;
 
+            // Threads stopped while they waited for their turn: their entries, and their parent
+            const ended = this._endedBeforeStart.splice(0);
+            for (const t of ended) this.notifyChildCompleted(t, false);
+
             const now = Date.now();
 
             // Wake sleeping threads
@@ -5851,22 +5954,32 @@ class Scheduler {
             this.visitor.activeThread = thread;
 
             try {
-                // Step the generator
-                let sendValue = undefined;
+                // Step the generator. A stop asked for is thrown into it instead (spec v0.39.0):
+                // where it waits — a statement boundary, a SLEEP, a multi block — it ends.
+                let step;
+                const stop = thread.pendingStop();
+                if (stop) {
+                    thread.stopHandled = stop;
+                    thread._collectedResults = null;   // the block it waited at: its variable is not set
+                    step = thread.generator.throw(new ThreadStop(stop));
+                } else {
+                    let sendValue = undefined;
 
-                // If thread was waiting and just became ready, send collected results
-                if (thread._collectedResults) {
-                    sendValue = thread._collectedResults;
-                    thread._collectedResults = null;
+                    // If thread was waiting and just became ready, send collected results
+                    if (thread._collectedResults) {
+                        sendValue = thread._collectedResults;
+                        thread._collectedResults = null;
+                    }
+
+                    step = thread.generator.next(sendValue);
                 }
-
-                const step = thread.generator.next(sendValue);
 
                 if (step.done) {
                     thread.markCompleted(step.value);
                     this.notifyChildCompleted(thread);
                 } else {
                     this.processYield(thread, step.value);
+                    if (thread.state === ThreadState.READY && thread.pendingStop()) this._resumeFirst = thread;
 
                     // Debug gating: pause after each step if in debug mode
                     if (this._debugMode) {
@@ -5928,6 +6041,13 @@ class Scheduler {
                     }
                 }
             } catch (error) {
+                if (error instanceof ThreadStop) {
+                    // Another thread ended this one: not an error, nothing reported. The value is
+                    // what its `on stop` block returned (the thread function's generator ran it).
+                    thread.markStopped(thread.stopValue !== undefined ? thread.stopValue : {});
+                    this.notifyChildCompleted(thread);
+                    continue;
+                }
                 thread.markError(error);
                 this.notifyChildCompleted(thread);
 
@@ -6584,12 +6704,12 @@ function matchObject(match) {
 }
 
 // Interpreter-dispatched names cannot be replaced by host registrations (spec v0.13.0; PRINTF
-// since v0.30.0).
-const INTERPRETER_DISPATCHED = new Set(['PRINT', 'PRINTF', 'SLEEP', 'FAIL', 'UNWRAP']);
+// since v0.30.0, STOP_THREAD/KILL_THREAD since v0.39.0).
+const INTERPRETER_DISPATCHED = new Set(['PRINT', 'PRINTF', 'SLEEP', 'FAIL', 'UNWRAP', 'STOP_THREAD', 'KILL_THREAD']);
 function requireReplaceableName(name) {
     if (INTERPRETER_DISPATCHED.has(name)) {
         throw new Error(`Cannot register an external function named '${name}': ` +
-            'interpreter-dispatched names (PRINT, PRINTF, SLEEP, FAIL, UNWRAP) cannot be replaced');
+            'interpreter-dispatched names (PRINT, PRINTF, SLEEP, FAIL, UNWRAP, STOP_THREAD, KILL_THREAD) cannot be replaced');
     }
     return name;
 }
@@ -7445,7 +7565,21 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
         const report = (message, token) => out.push({ message, line: token.line, column: token.column });
         const statements = tree.statement();
         const placed = statements.length > 0 && statements[0] instanceof ProperTeeParser.ErrorHandlerStmtContext
-            ? statements[0].errorHandler() : null;
+            && statements[0].errorHandler().ID().getText() === 'error' ? statements[0].errorHandler() : null;
+        // Where `on stop` may stand (spec v0.39.0): the last statement of a function body, once.
+        const onStopPlacement = (h) => {
+            const stmt = h.parentCtx;
+            const body = stmt?.parentCtx;
+            if (stmt instanceof ProperTeeParser.ErrorHandlerStmtContext
+                    && body instanceof ProperTeeParser.BlockContext
+                    && body.parentCtx instanceof ProperTeeParser.FunctionDefContext) {
+                const stmts = body.statement();
+                const last = stmts[stmts.length - 1];
+                if (last === stmt) return null;
+                if (isOnStop(last)) return "A function can have only one 'on stop'";
+            }
+            return "'on stop' must come at the end of a function";
+        };
         const sameLine = (keyword, value) => {
             if (value && value.start.line !== keyword.line) {
                 report("The value of 'return' must start on the same line", keyword);
@@ -7454,11 +7588,18 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
         const walk = (t, loopsAround) => {
             let loops = loopsAround;
             if (t instanceof ProperTeeParser.ErrorHandlerContext) {
-                if (t !== placed) {
-                    report(placed ? "A script can have only one 'on error'"
-                        : "'on error' must come right after the imports", t.K_ON().symbol);
+                const word = t.ID().getText();
+                if (word === 'error') {
+                    if (t !== placed) {
+                        report(placed ? "A script can have only one 'on error'"
+                            : "'on error' must come right after the imports", t.K_ON().symbol);
+                    }
+                } else if (word === 'stop') {
+                    const misplaced = onStopPlacement(t);
+                    if (misplaced) report(misplaced, t.K_ON().symbol);
+                } else {
+                    report("Expected 'error' or 'stop' after 'on'", t.ID().symbol);
                 }
-                if (t.ID().getText() !== 'error') report("Expected 'error' after 'on'", t.ID().symbol);
             } else if (t instanceof ProperTeeParser.BreakStmtContext || t instanceof ProperTeeParser.FallbackBreakContext) {
                 if (loops === 0) report("'break' must be inside a loop", t.K_BREAK().symbol);
             } else if (t instanceof ProperTeeParser.ContinueStmtContext || t instanceof ProperTeeParser.FallbackContinueContext) {
@@ -7504,7 +7645,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
     // Every ALL-CAPS name callable on this instance: the built-in catalog and host-registered
     // externals (registerExternal/registerExternalAsync write into the same `functions` table),
     // plus the interpreter-dispatched FAIL/UNWRAP (spec v0.10.0 — dispatched for line:col errors,
-    // never in the table). Wiring-independent: a bare visitor enumerates the full default set.
+    // never in the table) and STOP_THREAD/KILL_THREAD (spec v0.39.0). Wiring-independent: a bare visitor enumerates the full default set.
     /** Host entry for `_ARGS` (spec v0.20.0) — ignored when a props key named _ARGS was supplied. */
     setArgs(args) {
         if (this._argsFromProps || !args) return;
@@ -7512,7 +7653,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
     }
 
     knownFunctionNames() {
-        const names = new Set(['FAIL', 'UNWRAP']);
+        const names = new Set(['FAIL', 'UNWRAP', 'STOP_THREAD', 'KILL_THREAD']);
         for (const name of Object.keys(this.functions)) {
             if (/^[A-Z][A-Z0-9_]*$/.test(name)) names.add(name);
         }
@@ -7929,7 +8070,11 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
         }
         const params = ctx.parameterList()
             ? ctx.parameterList().ID().map(id => id.getText()) : [];
-        return { params, body: ctx.block(), module };
+        // The `on stop` block the body ends with (spec v0.39.0; the load checks placed it)
+        const stmts = ctx.block().statement();
+        const last = stmts[stmts.length - 1];
+        const onStop = isOnStop(last) ? last.errorHandler() : null;
+        return { params, body: ctx.block(), module, onStop };
     }
 
     *visitBlock(ctx) {
@@ -9213,6 +9358,26 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
                 args.length > 1 ? this.functions['TO_STRING'](args[1]) + ': ' + valueText : valueText, ctx);
         }
 
+        // STOP_THREAD / KILL_THREAD (spec v0.39.0): end threads of the block the caller belongs
+        // to — a worker's or a monitor's. Every key is checked before any thread is touched.
+        if (funcName === 'STOP_THREAD' || funcName === 'KILL_THREAD') {
+            const block = this._scheduler ? this._scheduler.blockOf(this.activeThread) : null;
+            if (!block) throw this.createError(`${funcName}() can only be used in a multi worker or monitor`, ctx);
+            if (args.length === 0) throw this.createError(`${funcName}() requires at least one thread key`, ctx);
+            const targets = [];
+            for (const a of args) {
+                let key;
+                if (typeof a === 'string') key = a;
+                else if (this._isIntValue(a)) key = this.functions['TO_STRING'](a);   // as `thread 42:` makes "42"
+                else throw this.createError(`${funcName}() keys must be strings or integers`, ctx);
+                const target = block.get(key);
+                if (!target) throw this.createError(`${funcName}() no thread '${key}' in this multi block`, ctx);
+                targets.push(target);
+            }
+            for (const target of targets) this._scheduler.stopThread(target, funcName === 'KILL_THREAD');
+            return {};
+        }
+
         // SLEEP's argument errors carry the call site's line:col too, as in the reference runtime
         // (spec v0.36.0); the builtin table entry still makes the scheduler command.
         if (funcName === 'SLEEP') {
@@ -9606,11 +9771,36 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
             if (e instanceof ReturnException) {
                 return e.value;
             }
+            // STOP_THREAD ended the thread (spec v0.39.0): its function's `on stop` block runs
+            // here, before the finally, in the scope the stop left; KILL_THREAD runs none.
+            if (e?.name === 'ThreadStop' && !e.kill && funcDef.onStop) yield* this._runOnStop(funcDef.onStop);
             throw e;
         } finally {
             scopeStack.pop();
         }
     }
+
+    // A thread's `on stop` block (spec v0.39.0). What it returns is the entry's value. KILL_THREAD
+    // ends it, and an error ends it, reported as a worker's; the entry stays "stopped" either way.
+    *_runOnStop(onStop) {
+        const thread = this.activeThread;
+        try {
+            yield* this.visitBlock(onStop.block());
+        } catch (e) {
+            if (e instanceof ReturnException) thread.stopValue = e.value;
+            else if (e?.name === 'ThreadStop') thread.stopValue = {};
+            else if (this._isScriptError(e)) {
+                this.stderr('[THREAD ERROR]', e.message);
+                thread.stopValue = {};
+            } else throw e;
+        }
+    }
+}
+
+// `on stop` (spec v0.39.0) — the one `on` statement a function body may end with.
+function isOnStop(statement) {
+    return statement instanceof ProperTeeParser.ErrorHandlerStmtContext
+        && statement.errorHandler().ID().getText() === 'stop';
 }
 
 // What an `otherwise` block's statement asks of it (spec v0.37.0): nothing after an expression

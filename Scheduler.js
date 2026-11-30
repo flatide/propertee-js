@@ -1,4 +1,4 @@
-import { ThreadContext, ThreadState } from './ThreadContext.js';
+import { ThreadContext, ThreadState, ThreadStop } from './ThreadContext.js';
 
 // Genuine-Result origin brand (spec v0.10.0) — same registry symbol as the visitor's
 // TEE_RESULT, resolved via Symbol.for so no import (and no bundling-order concern).
@@ -8,6 +8,9 @@ export default class Scheduler {
     constructor(visitor) {
         this.visitor = visitor;
         visitor.stopRequested = () => this._debugMode && this._stopped;
+        visitor._scheduler = this;    // STOP_THREAD / KILL_THREAD (spec v0.39.0)
+        this._resumeFirst = null;     // a thread that stopped itself ends before another runs
+        this._endedBeforeStart = [];  // threads stopped while they waited for their turn
         this.threads = new Map();     // id -> ThreadContext
         this.nextThreadId = 0;
         this.currentThreadId = null;
@@ -83,6 +86,12 @@ export default class Scheduler {
 
     // Select next READY thread (round-robin)
     selectNextThread() {
+        // A thread that named itself in STOP_THREAD ends at once, as the reference runtime's does
+        // at the statement boundary, before another thread runs.
+        const first = this._resumeFirst;
+        this._resumeFirst = null;
+        if (first && first.state === ThreadState.READY && first.pendingStop()) return first;
+
         const ids = Array.from(this.threads.keys()).sort((a, b) => a - b);
         if (ids.length === 0) return null;
 
@@ -140,12 +149,55 @@ export default class Scheduler {
     // Check if any threads are still active (not COMPLETED/ERROR)
     hasActiveThreads() {
         for (const thread of this.threads.values()) {
-            if (thread.state !== ThreadState.COMPLETED &&
-                thread.state !== ThreadState.ERROR) {
-                return true;
+            if (!thread.isEnded()) return true;
+        }
+        return this._endedBeforeStart.length > 0;
+    }
+
+    // ---- stopping a thread (spec v0.39.0) ----
+
+    // The threads STOP_THREAD names, by key: those of the block that started a worker, or of a
+    // monitor's own block. Null on the main thread.
+    blockOf(thread) {
+        const parentId = thread?.inMonitorContext ? thread._monitorParentId : thread?.parentId;
+        if (parentId === null || parentId === undefined) return null;
+        const parent = this.threads.get(parentId);
+        if (!parent || !parent._childIds) return null;
+        const block = new Map();
+        parent._childIds.forEach((cid, i) => block.set(parent._resultKeyNames[i], this.threads.get(cid)));
+        return block;
+    }
+
+    // STOP_THREAD (kill false) or KILL_THREAD (kill true) on one thread.
+    stopThread(thread, kill) {
+        this.requestStop(thread, kill ? ThreadStop.KILL : ThreadStop.STOP);
+    }
+
+    // Ask a thread to stop (STOP) or to be killed (KILL). One waiting for its turn ends now and
+    // never starts; a sleeping one wakes; one waiting at a multi block of its own passes the stop
+    // to that block's workers. A running thread ends at its next step, which throws ThreadStop.
+    requestStop(thread, kind) {
+        if (thread.isEnded() || kind <= thread.stopRequest) return;
+        thread.stopRequest = kind;
+        if (thread._awaitingSlot) {
+            thread._awaitingSlot = false;
+            thread.stopHandled = kind;
+            thread.markStopped({});
+            // Its entry and its parent are settled at the top of the loop: a monitor that stops the
+            // last waiting thread is still in its own iteration, and must finish it first.
+            this._endedBeforeStart.push(thread);
+            return;
+        }
+        if (thread.state === ThreadState.SLEEPING) {
+            thread.sleepUntil = null;
+            thread.markReady();
+        }
+        if (thread.state === ThreadState.WAITING && thread._childIds) {
+            for (const cid of thread._childIds) {
+                const child = this.threads.get(cid);
+                if (child) this.requestStop(child, kind);
             }
         }
-        return false;
     }
 
     // Get the minimum sleep time remaining across sleeping threads
@@ -263,8 +315,9 @@ export default class Scheduler {
         }
     }
 
-    // Notify parent when a child thread completes
-    notifyChildCompleted(childThread) {
+    // Notify parent when a child thread completes. A thread stopped before its turn took no slot,
+    // so it admits no sibling (freesSlot false).
+    notifyChildCompleted(childThread, freesSlot = true) {
         if (childThread.parentId === null) return;
 
         const parent = this.threads.get(childThread.parentId);
@@ -283,6 +336,13 @@ export default class Scheduler {
                         value: childThread.error ? childThread.error.message : 'Unknown thread error',
                         [TEE_RESULT]: true
                     };
+                } else if (childThread.state === ThreadState.STOPPED) {
+                    parent._resultCollection[key] = {
+                        status: "stopped",
+                        ok: false,
+                        value: childThread.result,
+                        [TEE_RESULT]: true
+                    };
                 } else {
                     parent._resultCollection[key] = {
                         status: "done",
@@ -295,7 +355,7 @@ export default class Scheduler {
         }
 
         // spec v0.19.0 `limit K`: the freed slot admits the next waiting sibling, in spawn order
-        if (parent._childIds) {
+        if (freesSlot && parent._childIds) {
             for (const cid of parent._childIds) {
                 const sib = this.threads.get(cid);
                 if (sib && sib._awaitingSlot) { sib._awaitingSlot = false; break; }
@@ -364,6 +424,7 @@ export default class Scheduler {
         monitorThread.scopeStack.push(iterationScope);
         monitorThread.inThreadContext = true;
         monitorThread.inMonitorContext = true;
+        monitorThread._monitorParentId = monitor.parentThreadId;   // its block, for STOP_THREAD
 
         // Set the active thread to the monitor thread
         const prevActiveThread = this.visitor.activeThread;
@@ -457,6 +518,10 @@ export default class Scheduler {
             // Check debug stop signal
             if (this._debugMode && this._stopped) break;
 
+            // Threads stopped while they waited for their turn: their entries, and their parent
+            const ended = this._endedBeforeStart.splice(0);
+            for (const t of ended) this.notifyChildCompleted(t, false);
+
             const now = Date.now();
 
             // Wake sleeping threads
@@ -505,22 +570,32 @@ export default class Scheduler {
             this.visitor.activeThread = thread;
 
             try {
-                // Step the generator
-                let sendValue = undefined;
+                // Step the generator. A stop asked for is thrown into it instead (spec v0.39.0):
+                // where it waits — a statement boundary, a SLEEP, a multi block — it ends.
+                let step;
+                const stop = thread.pendingStop();
+                if (stop) {
+                    thread.stopHandled = stop;
+                    thread._collectedResults = null;   // the block it waited at: its variable is not set
+                    step = thread.generator.throw(new ThreadStop(stop));
+                } else {
+                    let sendValue = undefined;
 
-                // If thread was waiting and just became ready, send collected results
-                if (thread._collectedResults) {
-                    sendValue = thread._collectedResults;
-                    thread._collectedResults = null;
+                    // If thread was waiting and just became ready, send collected results
+                    if (thread._collectedResults) {
+                        sendValue = thread._collectedResults;
+                        thread._collectedResults = null;
+                    }
+
+                    step = thread.generator.next(sendValue);
                 }
-
-                const step = thread.generator.next(sendValue);
 
                 if (step.done) {
                     thread.markCompleted(step.value);
                     this.notifyChildCompleted(thread);
                 } else {
                     this.processYield(thread, step.value);
+                    if (thread.state === ThreadState.READY && thread.pendingStop()) this._resumeFirst = thread;
 
                     // Debug gating: pause after each step if in debug mode
                     if (this._debugMode) {
@@ -582,6 +657,13 @@ export default class Scheduler {
                     }
                 }
             } catch (error) {
+                if (error instanceof ThreadStop) {
+                    // Another thread ended this one: not an error, nothing reported. The value is
+                    // what its `on stop` block returned (the thread function's generator ran it).
+                    thread.markStopped(thread.stopValue !== undefined ? thread.stopValue : {});
+                    this.notifyChildCompleted(thread);
+                    continue;
+                }
                 thread.markError(error);
                 this.notifyChildCompleted(thread);
 

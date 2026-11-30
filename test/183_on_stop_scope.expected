@@ -1,0 +1,5 @@
+plain() returns {}
+w sees: assigned before the stop
+[THREAD ERROR] Runtime Error at line 28:15: Variable 'deep' is not defined in local scope. Use ::deep to access the global variable.
+stopped value from w
+stopped {}

@@ -1,0 +1,22 @@
+// spec v0.39.0: a monitor ends workers of its block; its capture shows a stopped entry as
+// "stopped", and the thread information's state says so too
+function w(n) do
+    SLEEP(n * 300)
+    return n
+end
+multi r limit 1 do
+    thread a: w(1)
+    thread b: w(2)
+    thread c: w(3)
+monitor 100
+    if r.a.status == "done" and r.c.status == "running" then
+        STOP_THREAD("c")
+        PRINT("the monitor stops c")
+    end
+    if r.b.status == "done" then
+        PRINT("final:", r.a.status, r.b.status, r.c.status, r.c.value.state)
+    end
+end
+loop k, e in r do
+    PRINT(k, e.status, e.value)
+end

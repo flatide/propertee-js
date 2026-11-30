@@ -71,13 +71,14 @@ const visitorContent = convertToGlobal('ProperTeeVisitor.js', 'ProperTeeVisitor'
     antlr4: 'antlr4'
 });
 
-// ThreadContext (exports ThreadContext and ThreadState)
-const threadContextContent = convertToGlobal('ThreadContext.js', 'ThreadContext', {}, ['ThreadState']);
+// ThreadContext (exports ThreadContext, ThreadState and ThreadStop)
+const threadContextContent = convertToGlobal('ThreadContext.js', 'ThreadContext', {}, ['ThreadState', 'ThreadStop']);
 
 // Scheduler (depends on ThreadContext, ThreadState)
 const schedulerContent = convertToGlobal('Scheduler.js', 'Scheduler', {
     ThreadContext: 'ThreadContext',
-    ThreadState: 'ThreadState'
+    ThreadState: 'ThreadState',
+    ThreadStop: 'ThreadStop'
 });
 
 // CustomVisitor (depends on ProperTeeVisitor; also exposes the TEE_NULL value — spec v0.8.0)
