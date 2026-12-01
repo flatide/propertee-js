@@ -5713,6 +5713,15 @@ class Scheduler {
         return nothing ? (thread.stopMessage ?? 'Stopped') : v;
     }
 
+    // The end of a thread's function is a stop point (spec v0.40.0): a stop the thread asked for in
+    // its last statement or in its `return` is taken here — the ThreadStop to throw, or null.
+    takeStop(thread) {
+        const stop = thread?.pendingStop();
+        if (!stop) return null;
+        thread.stopHandled = stop;
+        return new ThreadStop(stop);
+    }
+
     // STOP_THREAD (kill false) or KILL_THREAD (kill true) on one thread; `message` says who asked,
     // for the name an `onstop` block gives the stop (spec v0.40.0).
     stopThread(thread, kill, message, reason = null) {
@@ -9533,35 +9542,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
                 args.length > 1 ? this.functions['TO_STRING'](args[1]) + ': ' + valueText : valueText, ctx);
         }
 
-        // STOP_THREAD / KILL_THREAD (spec v0.39.0): end threads of the block the caller belongs
-        // to — a worker's or a monitor's. Every key is checked before any thread is touched.
-        if (funcName === 'STOP_THREAD' || funcName === 'KILL_THREAD') {
-            const block = this._scheduler ? this._scheduler.blockOf(this.activeThread) : null;
-            if (!block) throw this.createError(`${funcName}() can only be used in a multi worker or monitor`, ctx);
-            if (args.length === 0) throw this.createError(`${funcName}() requires a thread key or an array of keys`, ctx);
-            if (args.length > 2) throw this.createError(`${funcName}() takes at most 2 arguments`, ctx);
-            // spec v0.40.0: one key, or an array of keys, stopped in one call — all at the same moment
-            const keys = Array.isArray(args[0]) ? args[0] : [args[0]];
-            if (keys.length === 0) throw this.createError(`${funcName}() requires at least one thread key`, ctx);
-            const targets = [];
-            for (const a of keys) {
-                let key;
-                if (typeof a === 'string') key = a;
-                else if (this._isIntValue(a)) key = this.functions['TO_STRING'](a);   // as `thread 42:` makes "42"
-                else throw this.createError(`${funcName}() keys must be strings or integers`, ctx);
-                const target = block.get(key);
-                if (!target) throw this.createError(`${funcName}() no thread '${key}' in this multi block`, ctx);
-                targets.push(target);
-            }
-            // The stop's message: the reason given (coerced like FAIL's), else who asked. A reason
-            // also reaches the threads of the blocks the named threads wait at.
-            const reason = args.length > 1 ? this.functions['TO_STRING'](args[1]) : null;
-            const message = reason !== null ? reason
-                : this.activeThread?.inMonitorContext ? 'Stopped by the monitor'
-                : `Stopped by thread '${this.activeThread._resultKeyName}'`;
-            for (const target of targets) this._scheduler.stopThread(target, funcName === 'KILL_THREAD', message, reason);
-            return {};
-        }
+        if (funcName === 'STOP_THREAD' || funcName === 'KILL_THREAD') return this._stopThreadCall(funcName, args, ctx);
 
         // SLEEP's argument errors carry the call site's line:col too, as in the reference runtime
         // (spec v0.36.0); the builtin table entry still makes the scheduler command.
@@ -9569,9 +9550,43 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
             if (typeof args[0] !== 'number') throw this.createError('SLEEP() requires a number argument', ctx);
             if (args[0] < 0) throw this.createError('SLEEP() duration cannot be negative', ctx);
         }
+        return yield* this._builtinCall(funcName, args, ctx);
+    }
 
-        // Built-in function. Its error carries the position of the call (spec v0.37.0), and so
-        // does a host function's exception, so the script's `onerror` sees it.
+    // STOP_THREAD / KILL_THREAD (spec v0.39.0, v0.40.0): end threads of the block the caller belongs
+    // to — a worker's or a monitor's. Every key is checked before any thread is touched.
+    _stopThreadCall(funcName, args, ctx) {
+        const block = this._scheduler ? this._scheduler.blockOf(this.activeThread) : null;
+        if (!block) throw this.createError(`${funcName}() can only be used in a multi worker or monitor`, ctx);
+        if (args.length === 0) throw this.createError(`${funcName}() requires a thread key or an array of keys`, ctx);
+        if (args.length > 2) throw this.createError(`${funcName}() takes at most 2 arguments`, ctx);
+        // spec v0.40.0: one key, or an array of keys, stopped in one call — all at the same moment
+        const keys = Array.isArray(args[0]) ? args[0] : [args[0]];
+        if (keys.length === 0) throw this.createError(`${funcName}() requires at least one thread key`, ctx);
+        const targets = [];
+        for (const a of keys) {
+            let key;
+            if (typeof a === 'string') key = a;
+            else if (this._isIntValue(a)) key = this.functions['TO_STRING'](a);   // as `thread 42:` makes "42"
+            else throw this.createError(`${funcName}() keys must be strings or integers`, ctx);
+            const target = block.get(key);
+            if (!target) throw this.createError(`${funcName}() no thread '${key}' in this multi block`, ctx);
+            targets.push(target);
+        }
+        // The stop's message: the reason given (coerced like FAIL's), else who asked. A reason
+        // also reaches the threads of the blocks the named threads wait at.
+        const reason = args.length > 1 ? this.functions['TO_STRING'](args[1]) : null;
+        const message = reason !== null ? reason
+            : this.activeThread?.inMonitorContext ? 'Stopped by the monitor'
+            : `Stopped by thread '${this.activeThread._resultKeyName}'`;
+        for (const target of targets) this._scheduler.stopThread(target, funcName === 'KILL_THREAD', message, reason);
+        return {};
+    }
+
+    // A built-in or host function, with its arguments evaluated. Its error carries the position of
+    // the call (spec v0.37.0), and so does a host function's exception, so the script's `onerror`
+    // sees it.
+    *_builtinCall(funcName, args, ctx) {
         if (this.functions[funcName]) {
             let result;
             try {
@@ -9838,6 +9853,25 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
                     localScope: localScope,
                     module: spawn.module
                 });
+            } else if (spawn.funcName === 'STOP_THREAD' || spawn.funcName === 'KILL_THREAD') {
+                // An interpreter-dispatched name as the thread's function, as in the reference
+                // runtime: `thread a: STOP_THREAD("a", "self")` stops itself and ends stopped.
+                const self = this;
+                const funcName = spawn.funcName;
+                const capturedArgs = spawn.args;
+                const spawnCtx = spawn.ctx;
+                specs.push({
+                    name: `builtin-${funcName}-${i}`,
+                    functionName: funcName,
+                    generator: (function*() {
+                        self._stopThreadCall(funcName, capturedArgs, spawnCtx);
+                        const stop = self._scheduler?.takeStop(self.activeThread);   // the function's end
+                        if (stop) throw stop;
+                        return {};
+                    })(),
+                    localScope: null,
+                    module: spawn.module
+                });
             } else if (this.functions[spawn.funcName]) {
                 // Built-in function: wrap in a trivial generator. SLEEP's scheduler command is
                 // yielded as at a call (spec v0.36.0): `thread t: SLEEP(300)` returned the command
@@ -9930,32 +9964,37 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
         scopeStack.push(localScope);
 
         try {
-            if (body.statement()) {
-                const stmts = body.statement();
-                let si = 0;
-                while (si < stmts.length) {
-                    try {
-                        yield stmts[si].start.line;
-                        yield* this.visit(stmts[si]);
-                        if (this.activeThread) this.activeThread.asyncResultCache = {};
-                        si++;
-                    } catch (inner) {
-                        if (inner instanceof AsyncPendingError) {
-                            yield { __schedulerCommand: true, type: 'AWAIT_ASYNC' };
-                            continue;
+            let result = {};   // no explicit return: the empty object
+            try {
+                if (body.statement()) {
+                    const stmts = body.statement();
+                    let si = 0;
+                    while (si < stmts.length) {
+                        try {
+                            yield stmts[si].start.line;
+                            yield* this.visit(stmts[si]);
+                            if (this.activeThread) this.activeThread.asyncResultCache = {};
+                            si++;
+                        } catch (inner) {
+                            if (inner instanceof AsyncPendingError) {
+                                yield { __schedulerCommand: true, type: 'AWAIT_ASYNC' };
+                                continue;
+                            }
+                            throw this._positioned(inner, stmts[si]);
                         }
-                        throw this._positioned(inner, stmts[si]);
                     }
                 }
+            } catch (e) {
+                if (!(e instanceof ReturnException)) throw e;
+                result = e.value;
             }
-
-            // No explicit return: result is empty object {}
-            return {};
-
+            // The end of a thread's function is a stop point (spec v0.40.0): a stop the thread
+            // asked for in its last statement or in its `return` ends it as stopped, and what it
+            // returned is dropped.
+            const stop = this._scheduler?.takeStop(this.activeThread);
+            if (stop) throw stop;
+            return result;
         } catch (e) {
-            if (e instanceof ReturnException) {
-                return e.value;
-            }
             // STOP_THREAD ended the thread (spec v0.39.0): its function's `onstop` block runs
             // here, before the finally, in the scope the stop left; KILL_THREAD runs none.
             if (e?.name === 'ThreadStop' && !e.kill && funcDef.onStop) yield* this._runOnStop(funcDef.onStop);
@@ -9974,10 +10013,18 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
             this._bindName(onStop.name.text, { message: thread.stopMessage || 'Stopped' });
         }
         try {
-            yield* this.visitBlock(onStop.block());
+            try {
+                yield* this.visitBlock(onStop.block());
+            } catch (e) {
+                if (!(e instanceof ReturnException)) throw e;
+                thread.stopValue = e.value;
+            }
+            // The block's end is a stop point too: a KILL_THREAD it asked for itself, in its last
+            // statement or its `return`, ends it as killed, and what it returned is dropped.
+            const stop = this._scheduler?.takeStop(thread);
+            if (stop) throw stop;
         } catch (e) {
-            if (e instanceof ReturnException) thread.stopValue = e.value;
-            else if (e?.name === 'ThreadStop') thread.stopValue = {};
+            if (e?.name === 'ThreadStop') thread.stopValue = {};
             else if (this._isScriptError(e)) {
                 this.stderr('[THREAD ERROR]', e.message);
                 thread.stopValue = {};

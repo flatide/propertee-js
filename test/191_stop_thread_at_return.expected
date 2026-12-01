@@ -1,0 +1,11 @@
+[THREAD ERROR] Runtime Error at line 50:42: Division by zero
+inReturn cleans up: 1 giving up
+lastLine stopped false r
+inReturn stopped false giving up
+inOtherwise stopped false no input
+inIf stopped false r
+viaHelper stopped false from helper
+killed stopped false k
+spawned stopped false self
+killsInBlock stopped false first
+failsAfter error false Runtime Error at line 50:42: Division by zero

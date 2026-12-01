@@ -1,0 +1,68 @@
+// spec v0.40.0: the end of a thread's function is a stop point. A stop the thread asked for in its
+// last statement or in its `return` — directly, through `otherwise`, inside an `if`, through a
+// function it called — ends it as stopped: what it returned is dropped, and with STOP_THREAD its
+// `onstop` block runs in the scope the `return` left. A built-in as the thread's function too. The
+// end of the `onstop` block is a stop point as well: a KILL_THREAD the block asks for itself, even in
+// its `return`, wins, and the entry holds the STOP's message. An error in the statement that asked
+// for the stop comes before any stop point, so the thread ends in that error.
+function lastLine() do
+    x = STOP_THREAD("lastLine", "r")
+    return 5
+end
+function inReturn() do
+    n = 1
+    return STOP_THREAD("inReturn", "giving up")
+    onstop how do
+        PRINT("inReturn cleans up:", n, how.message)
+    end
+end
+function load() do
+    return ERR("missing")
+end
+function inOtherwise() do
+    data = load() otherwise return STOP_THREAD("inOtherwise", "no input")
+    return data
+end
+function inIf() do
+    if STOP_THREAD("inIf", "r") == {} then
+        return 5
+    end
+end
+function helper() do
+    return STOP_THREAD("viaHelper", "from helper")
+end
+function viaHelper() do
+    return helper()
+end
+function killed() do
+    return KILL_THREAD("killed", "k")
+    onstop do
+        PRINT("never: KILL runs no block")
+    end
+end
+function killsInBlock() do
+    return STOP_THREAD("killsInBlock", "first")
+    onstop do
+        return [KILL_THREAD("killsInBlock", "second"), 5]
+    end
+end
+function failsAfter() do
+    x = [STOP_THREAD("failsAfter", "r"), 1 / 0]
+    onstop do
+        PRINT("never: the error ends it first")
+    end
+end
+multi r do
+    thread lastLine: lastLine()
+    thread inReturn: inReturn()
+    thread inOtherwise: inOtherwise()
+    thread inIf: inIf()
+    thread viaHelper: viaHelper()
+    thread killed: killed()
+    thread spawned: STOP_THREAD("spawned", "self")
+    thread killsInBlock: killsInBlock()
+    thread failsAfter: failsAfter()
+end
+loop k, e in r do
+    PRINT(k, e.status, e.ok, e.value)
+end

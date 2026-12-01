@@ -177,6 +177,15 @@ export default class Scheduler {
         return nothing ? (thread.stopMessage ?? 'Stopped') : v;
     }
 
+    // The end of a thread's function is a stop point (spec v0.40.0): a stop the thread asked for in
+    // its last statement or in its `return` is taken here — the ThreadStop to throw, or null.
+    takeStop(thread) {
+        const stop = thread?.pendingStop();
+        if (!stop) return null;
+        thread.stopHandled = stop;
+        return new ThreadStop(stop);
+    }
+
     // STOP_THREAD (kill false) or KILL_THREAD (kill true) on one thread; `message` says who asked,
     // for the name an `onstop` block gives the stop (spec v0.40.0).
     stopThread(thread, kill, message, reason = null) {
