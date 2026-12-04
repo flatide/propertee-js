@@ -1,0 +1,90 @@
+// spec v0.41.0: null is the empty object, written the way JSON writes it. Whatever works on {}
+// works on null and gives the same answer; only how the value is written out differs
+a = null
+PRINT(a == {}, {} == a, a != {}, TYPE_OF(a))
+PRINT(LEN(a), KEYS(a), VALUES(a), ENTRIES(a))
+got = GET(a, "name") otherwise "not there"
+PRINT(HAS_KEY(a, "name"), got)
+n = 0
+loop k, v in a do
+    n = n + 1
+end
+loop v in a do
+    n = n + 1
+end
+PRINT("loops", n)
+
+// the writing stays with the value: assignment, arguments, returns, containers
+function same(x) do
+    return x
+end
+function nothing() do
+    return null
+end
+b = a
+c = same(a)
+d = nothing()
+box = {"held": a, "list": [a, {}]}
+PRINT(a, b, c, d, box.held, box.list.1, box.list.2)
+PRINT("text: " + a, TO_STRING(d), JSON_FORMAT(box))
+PRINT(d == {}, LEN(d), JSON_FORMAT(d) == "null", JSON_FORMAT({}) == "null")
+
+// equal inside containers too
+PRINT([null] == [{}], {"a": null} == {"a": {}}, CONTAINS([null], {}), CONTAINS([{}], null))
+
+// what the language makes is {}
+function noReturn() do
+end
+function bareReturn() do
+    return
+end
+function missing(x) do
+    return x
+end
+PRINT(noReturn(), bareReturn(), missing(), MERGE(null, null), REMOVE_KEY(null, "k"))
+PRINT(MERGE(null, {"a": 1}), MERGE({"a": 1}, null))
+
+// writing a member makes it an ordinary object, in the place that held it
+a.name = "Alice"
+PRINT(a, b, TYPE_OF(a), JSON_FORMAT(a))
+data = JSON_PARSE("{\"manager\": null, \"list\": [1, null], \"deep\": {\"x\": null}, \"tags\": {}}") otherwise {}
+copy = {}
+loop k, v in data do
+    copy.$k = v
+end
+PRINT(JSON_FORMAT(copy))
+data.manager.name = "Bob"
+data.list.2.seen = true
+key = "y"
+data.deep.x.$key = 1
+data.deep.x.$("z" + 1) = 2
+PRINT(JSON_FORMAT(data))
+PRINT(JSON_FORMAT(copy))
+
+function fill(x) do
+    x.filled = true
+    return x
+end
+PRINT(fill(null), fill(d), d)
+g = null
+function setGlobal() do
+    ::g.count = 1
+end
+setGlobal()
+PRINT(g)
+
+// a thread's value; and an onstop block that returns null returns nothing, as with {}
+function worker() do
+    return null
+end
+function stopped() do
+    STOP_THREAD("s", "asked to stop")
+    onstop do
+        return null
+    end
+end
+multi r do
+    thread w: worker()
+    thread s: stopped()
+end
+PRINT(r.w.status, r.w.value, r.s.status, r.s.value)

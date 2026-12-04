@@ -6268,13 +6268,18 @@ class Scheduler {
 (function(global) {
     const ProperTeeVisitor = global.ProperTeeVisitor;
 
-// Spec v0.8.0 (#4): the ProperTee null value. A Symbol, NOT JS null — the visitor
-// uses JS null internally as a statement sentinel, and a Symbol naturally falls
-// through every typeof-based check (deepCopy passes it through, _deepEqual matches
-// it only by identity, arithmetic/logic/conditions reject it). "No implicit null":
-// the language never produces this — it enters only via the `null` literal or data
-// (JSON_PARSE, host values).
-const TEE_NULL = Symbol('null');
+// Spec v0.41.0: null is the empty object, written the way JSON writes it (a seventh type from
+// spec v0.8.0 until then). It is an object with no keys, so everything that takes an object takes
+// it and finds it empty — LEN, KEYS, a loop, _deepEqual against {}, TYPE_OF. Only what writes a
+// value out tells the two apart: display and JSON write `null`. NOT JS null — the visitor uses JS
+// null internally as a statement sentinel.
+//
+// One frozen object: deepCopy passes it through, which is how it stays `null` across assignment,
+// arguments, returns and containers. A member written into it cannot go into this object, so the
+// assignment puts an ordinary object in the place that held it; a write that reaches here is a
+// bug, and throws (modules are strict). "No implicit null": the language never makes this — it
+// comes in only through the `null` literal or through data (JSON_PARSE, host values).
+const TEE_NULL = Object.freeze({});
 
 // Spec v0.10.0: the genuine-Result origin brand. A registry symbol (Symbol.for) so
 // Scheduler.js brands collection entries without an import; a symbol KEY is invisible
@@ -6992,6 +6997,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
         // Deep-copy helper for value semantics at sharing boundaries
         this.deepCopy = (value) => {
             if (value === null || value === undefined || typeof value !== 'object') return value;
+            if (value === TEE_NULL) return value;   // still written `null` (spec v0.41.0)
             if (Array.isArray(value)) return value.map(item => this.deepCopy(item));
             const copy = {};
             for (const key of Object.keys(value)) copy[key] = this.deepCopy(value[key]);
@@ -7000,11 +7006,6 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
             if (value[TEE_RESULT] === true) copy[TEE_RESULT] = true;
             return copy;
         };
-
-        // JSON.stringify that serializes TEE_NULL as JSON null (a bare Symbol would be
-        // dropped from objects / already-null in arrays — the replacer makes it uniform)
-        const teeJsonStringify = (value) =>
-            JSON.stringify(value === TEE_NULL ? null : value, (k, v) => v === TEE_NULL ? null : v);
 
         // Format a value for display inside collections (strings get single quotes)
         const formatJsonValue = (value) => {
@@ -7022,6 +7023,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
         };
 
         // Format a value for PRINT output (matching Java TypeChecker.formatValue)
+        this._display = (value) => formatDisplayValue(value);
         const formatDisplayValue = (value) => {
             if (value === TEE_NULL) return 'null';
             if (value === null || value === undefined) return 'null';
@@ -7182,8 +7184,9 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
                 if (typeof value === 'boolean') return value ? 'true' : 'false';
                 if (typeof value === 'number') return String(value);
                 if (typeof value === 'string') return value;
-                if (Array.isArray(value)) return teeJsonStringify(value);
-                if (typeof value === 'object' && value !== null) return teeJsonStringify(value);
+                // An array or an object is written as PRINT writes it, as on the Java runtime —
+                // `"x" + [1, "a"]` is `x[ 1, 'a' ]`. It used to be JSON text.
+                if (typeof value === 'object' && value !== null) return formatDisplayValue(value);
                 return String(value);
             },
             'SLEEP': (milliseconds) => {
@@ -7198,17 +7201,17 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
             'ERR': (value) => makeResult("error", false, value === undefined ? {} : value),
             'IS_RESULT': (value) => isGenuineResult(value),
             'PUSH': (arr, ...values) => {
-                if (!Array.isArray(arr)) throw new Error('Runtime Error: PUSH() first argument must be an array');
+                if (!Array.isArray(arr)) throw new Error('Runtime Error: PUSH() requires an array argument');
                 return [...arr, ...values];
             },
             'POP': (arr) => {
-                if (!Array.isArray(arr)) throw new Error('Runtime Error: POP() argument must be an array');
+                if (!Array.isArray(arr)) throw new Error('Runtime Error: POP() requires an array argument');
                 if (arr.length === 0) throw new Error('Runtime Error: POP() cannot pop from empty array');
                 return arr.slice(0, -1);
             },
             'CONCAT': (...arrays) => {
                 for (const arr of arrays) {
-                    if (!Array.isArray(arr)) throw new Error('Runtime Error: CONCAT() all arguments must be arrays');
+                    if (!Array.isArray(arr)) throw new Error('Runtime Error: CONCAT() requires an array argument');
                 }
                 return arrays.reduce((acc, arr) => [...acc, ...arr], []);
             },
@@ -7245,7 +7248,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
                 return out;
             },
             'JOIN': (arr, separator = '') => {
-                if (!Array.isArray(arr)) throw new Error('Runtime Error: JOIN() first argument must be an array');
+                if (!Array.isArray(arr)) throw new Error('Runtime Error: JOIN() requires an array argument');
                 if (typeof separator !== 'string') throw new Error('Runtime Error: JOIN() second argument must be a string');
                 return arr.join(separator);
             },
@@ -7435,7 +7438,6 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
             },
             // --- Type ---
             'TYPE_OF': (value) => {
-                if (value === TEE_NULL) return 'null';   // spec v0.8.0 (#4)
                 if (typeof value === 'boolean') return 'boolean';
                 if (typeof value === 'number') return 'number';
                 if (typeof value === 'string') return 'string';
@@ -7595,7 +7597,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
 
             // Build cache key
             const formatJsonValue = (value) => {
-                if (value === null || value === undefined) return 'null';
+                if (value === null || value === undefined || value === TEE_NULL) return 'null';
                 if (typeof value === 'string') return "'" + value + "'";
                 if (typeof value === 'boolean') return String(value);
                 if (typeof value === 'number') return String(value);
@@ -7941,7 +7943,6 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
 
     // ProperTee type name for error messages (same names as TYPE_OF).
     _valueTypeName(v) {
-        if (v === TEE_NULL) return 'null';   // spec v0.8.0 (#4)
         if (typeof v === 'boolean') return 'boolean';
         if (typeof v === 'number') return 'number';
         if (typeof v === 'string') return 'string';
@@ -8357,11 +8358,18 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
                     root
                 );
             }
-            const targetObj = yield* this._evaluateLValueForAssignment(lvalueCtx.lvalue());
+            const held = {};
+            const targetObj = yield* this._evaluateLValueForAssignment(lvalueCtx.lvalue(), held);
             const key = yield* this.visit(lvalueCtx.access());
 
             if (typeof targetObj !== 'object' || targetObj === null) {
-                throw this.createError(`Property '${key}' does not exist`, ctx);
+                throw this.createError(`Property '${this._objectKey(key)}' does not exist`, ctx);
+            }
+            if (targetObj === TEE_NULL) {
+                // null is the empty object, and it cannot hold the member itself: the place that
+                // held it gets an ordinary object with the member (spec v0.41.0).
+                held.in[held.key] = { [this._objectKey(key)]: this.deepCopy(value) };
+                return value;
             }
             if (Array.isArray(targetObj)) {
                 this._checkIndex('Array', key, ctx);
@@ -8371,7 +8379,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
                 }
                 targetObj[idx] = this.deepCopy(value);
             } else {
-                targetObj[key] = this.deepCopy(value);
+                targetObj[this._objectKey(key)] = this.deepCopy(value);
             }
             return value;
         }
@@ -8379,14 +8387,20 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
         throw this.createError('Unknown lvalue type', ctx);
     }
 
-    *_evaluateLValueForAssignment(lvalueCtx) {
+    // The container an lvalue names. `held`, when given, is told where that container is held —
+    // `held.in[held.key]`: a scope and a name, an object and a key, or an array and a position.
+    *_evaluateLValueForAssignment(lvalueCtx, held) {
         const scopeStack = this._getScopeStack();
         const variables = this._getVariables();
+        const heldIn = (holder, key) => {
+            if (held) { held.in = holder; held.key = key; }
+            return holder[key];
+        };
 
         if (lvalueCtx.constructor.name === 'GlobalVarLValueContext') {
             const varName = lvalueCtx.ID().getText();
-            if (varName in variables) return variables[varName];
-            if (varName in this.properties) return this.properties[varName];
+            if (varName in variables) return heldIn(variables, varName);
+            if (varName in this.properties) return heldIn(this.properties, varName);
             throw new Error(`Runtime Error: Variable '${varName}' is not defined`);
         }
 
@@ -8395,7 +8409,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
 
             // Check scope stack
             for (let i = scopeStack.length - 1; i >= 0; i--) {
-                if (varName in scopeStack[i]) return scopeStack[i][varName];
+                if (varName in scopeStack[i]) return heldIn(scopeStack[i], varName);
             }
 
             // Inside a function: plain variables are local-only
@@ -8403,15 +8417,20 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
                 throw new Error(`Runtime Error: Variable '${varName}' is not defined in local scope. Use ::${varName} to access the global variable.`);
             }
 
-            if (varName in variables) return variables[varName];
-            if (varName in this.properties) return this.properties[varName];
+            if (varName in variables) return heldIn(variables, varName);
+            if (varName in this.properties) return heldIn(this.properties, varName);
             throw new Error(`Runtime Error: Variable '${varName}' is not defined`);
         }
 
         if (lvalueCtx.constructor.name === 'PropLValueContext') {
             const targetObj = yield* this._evaluateLValueForAssignment(lvalueCtx.lvalue());
             const key = yield* this.visit(lvalueCtx.access());
-            return this._readMember(targetObj, key, lvalueCtx);
+            const member = this._readMember(targetObj, key, lvalueCtx);
+            if (held) {                                  // the read found it, so the place is there
+                held.in = targetObj;
+                held.key = Array.isArray(targetObj) ? key - 1 : this._objectKey(key);
+            }
+            return member;
         }
 
         throw new Error('Runtime Error: Unknown lvalue type in assignment');
@@ -8602,7 +8621,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
                 if (!(e instanceof BreakException)) throw e;
             }
         } else {
-            throw new Error('Runtime Error: Cannot iterate over non-iterable value');
+            throw new Error(`Runtime Error: Cannot iterate over ${this._valueTypeName(iterable)}`);
         }
 
         return result;
@@ -8689,7 +8708,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
                 if (!(e instanceof BreakException)) throw e;
             }
         } else {
-            throw new Error('Runtime Error: Cannot iterate over non-iterable value');
+            throw new Error(`Runtime Error: Cannot iterate over ${this._valueTypeName(iterable)}`);
         }
 
         return result;
@@ -8980,7 +8999,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
     // 'otherwise' needs a Result, but TO_NUMBER() gave a number — named after what was on its left.
     _needsResult(left, value) {
         const type = this._valueTypeName(value);
-        const what = value === TEE_NULL ? 'null' : (/^[ao]/.test(type) ? 'an ' : 'a ') + type;
+        const what = (/^[ao]/.test(type) ? 'an ' : 'a ') + type;
         let source = `the value on its left is ${what}`;
         if (left instanceof ProperTeeParser.AtomExprContext) {
             const atom = left.atom();
@@ -9106,7 +9125,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
     }
 
     *visitNullAtom(ctx) {
-        return TEE_NULL;   // spec v0.8.0 (#4): the null literal
+        return TEE_NULL;   // the empty object, written null (spec v0.41.0)
     }
 
     *visitParenAtom(ctx) {
@@ -9278,20 +9297,6 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
             throw this.createError(`Cannot access property '${key}' of null`, ctx);
         }
 
-        // spec v0.8.0 (#4): member access on the null value fails like a missing property
-        if (targetObj === TEE_NULL) {
-            throw this.createError(`Property '${key}' does not exist`, ctx);
-        }
-
-        // Object access: integer keys become string keys (no positional access)
-        if (typeof key === 'number' && typeof targetObj === 'object' && !Array.isArray(targetObj)) {
-            const strKey = String(key);
-            if (!hasOwnKey(targetObj, strKey)) {
-                throw this.createError(`Property '${key}' does not exist`, ctx);
-            }
-            return targetObj[strKey];
-        }
-
         // Array access: convert 1-based to 0-based
         if (Array.isArray(targetObj)) {
             this._checkIndex('Array', key, ctx);
@@ -9312,11 +9317,21 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
             return targetObj[idx];
         }
 
-        if (typeof targetObj !== 'object' || !hasOwnKey(targetObj, key)) {
-            throw this.createError(`Property '${key}' does not exist`, ctx);
+        // Object access: the key is its display text, so integer keys become string keys (no
+        // positional access)
+        const name = this._objectKey(key);
+        if (typeof targetObj !== 'object' || !hasOwnKey(targetObj, name)) {
+            throw this.createError(`Property '${name}' does not exist`, ctx);
         }
 
-        return targetObj[key];
+        return targetObj[name];
+    }
+
+    // An object's key is the key's text as PRINT writes it — `obj.$k` with k true is "true", with
+    // k [1, 2] is "[ 1, 2 ]", with k null is "null" — as on the Java runtime (objectKey). JS would
+    // make "1,2" and "[object Object]" of the last two.
+    _objectKey(key) {
+        return typeof key === 'string' ? key : this._display(key);
     }
 
     // An array or string index (spec v0.34.0) is an integer: a fraction is an error, where
@@ -9339,7 +9354,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
             const variables = this._getVariables();
             if (varName in variables) return variables[varName];
             if (varName in this.properties) return this.properties[varName];
-            return undefined;
+            throw this.createError(`Variable '${varName}' is not defined`, ctx);
         }
 
         const scopeStack = this._getScopeStack();
@@ -9350,12 +9365,18 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
             if (varName in scopeStack[i]) return scopeStack[i][varName];
         }
 
-        // Inside a function: $key only checks local scope
-        if (this._isInFunctionScope()) return undefined;
+        // Inside a function: $key only checks local scope. A variable that is not defined is an
+        // error, as where an expression reads it (it used to be the key "undefined").
+        if (this._isInFunctionScope()) {
+            throw this.createError(
+                `Variable '${varName}' is not defined in local scope. Use ::${varName} to access the global variable.`,
+                ctx
+            );
+        }
 
         if (varName in variables) return variables[varName];
         if (varName in this.properties) return this.properties[varName];
-        return undefined;
+        throw this.createError(`Variable '${varName}' is not defined`, ctx);
     }
 
     *visitArrayAccess(ctx) {
@@ -9375,7 +9396,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
     *visitUnaryMinusExpr(ctx) {
         const value = yield* this.visit(ctx.expression());
         if (typeof value !== 'number') {
-            throw this.createError(`Unary minus requires numeric operand. Got -${typeof value}`, ctx);
+            throw this.createError(`Unary minus requires a numeric operand. Got ${this._valueTypeName(value)}`, ctx);
         }
         return -value;   // the integer range is symmetric (spec v0.33.0)
     }
@@ -9383,7 +9404,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
     *visitNotExpr(ctx) {
         const value = yield* this.visit(ctx.expression());
         if (typeof value !== 'boolean') {
-            throw this.createError(`Logical NOT requires boolean operand. Got not ${typeof value}`, ctx);
+            throw this.createError(`Logical NOT requires a boolean operand. Got ${this._valueTypeName(value)}`, ctx);
         }
         return !value;
     }
@@ -9394,7 +9415,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
         const op = ctx.children[1].getText();
 
         if (typeof left !== 'number' || typeof right !== 'number') {
-            throw this.createError(`Arithmetic operator '${op}' requires numeric operands. Got ${typeof left} ${op} ${typeof right}`, ctx);
+            throw this.createError(`Arithmetic operator '${op}' requires numeric operands`, ctx);
         }
 
         if (op === '*') {
@@ -9424,11 +9445,11 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
             if (typeof left === 'string' || typeof right === 'string') {
                 return this.functions['TO_STRING'](left) + this.functions['TO_STRING'](right);
             }
-            throw this.createError(`Addition requires numeric or string operands. Got ${typeof left} + ${typeof right}`, ctx);
+            throw this.createError(`Addition requires numeric or string operands. Got ${this._valueTypeName(left)} + ${this._valueTypeName(right)}`, ctx);
         }
         if (op === '-') {
             if (typeof left !== 'number' || typeof right !== 'number') {
-                throw this.createError(`Subtraction requires numeric operands. Got ${typeof left} - ${typeof right}`, ctx);
+                throw this.createError(`Arithmetic operator '-' requires numeric operands`, ctx);
             }
             if (this._isIntValue(left) && this._isIntValue(right)) {
                 return this._intArith(left, right, '-', ctx);   // 32-bit envelope (spec v0.13.0)
@@ -9444,7 +9465,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
 
         if (op === '>' || op === '<' || op === '>=' || op === '<=') {
             if (typeof left !== 'number' || typeof right !== 'number') {
-                throw this.createError(`Comparison operator '${op}' requires numeric operands. Got ${typeof left} ${op} ${typeof right}`, ctx);
+                throw this.createError(`Relational operator '${op}' requires number operands. Got ${this._valueTypeName(left)} and ${this._valueTypeName(right)}`, ctx);
             }
         }
 

@@ -1,0 +1,32 @@
+// What TO_STRING gives is what PRINT writes, for an array and an object too. String concatenation
+// uses it, and so does a computed key: obj.$k and obj.$(expr) name the member whose key is the
+// text of the value
+list = [1, "a", [2.5, true], {"k": "v"}]
+obj = {"name": "Alice", "tags": ["x"], "none": null, "empty": {}}
+PRINT(TO_STRING(list))
+PRINT(TO_STRING(obj))
+PRINT("list: " + list)
+PRINT(obj + " is obj")
+PRINT("" + [] + {} + null + true + 1.50)
+
+o = {}
+t = true
+a = [1, "b"]
+e = {}
+n = null
+o.$t = "boolean"
+o.$a = "array"
+o.$e = "empty object"
+o.$n = "null"
+o.$({"k": 1}) = "object"
+o.$(1.5) = "decimal"
+PRINT(o)
+PRINT(o.$t, o.$a, o.$e, o.$n, o.$({"k": 1}), o.$(1.5))
+PRINT(o."true", o."[ 1, 'b' ]", o."{}", o."null", o."{ \"k\": 1 }", o."1.5")
+PRINT(KEYS(o))
+PRINT(HAS_KEY(o, "true"), HAS_KEY(o, "[ 1, 'b' ]"))
+
+// a decimal that is whole is the integer's text
+w = {}
+w.$(4 / 2) = "two"
+PRINT(w, w.2, w."2")

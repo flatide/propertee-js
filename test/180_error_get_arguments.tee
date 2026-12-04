@@ -6,8 +6,8 @@ end
 function numberAsObject() do
     return HAS_KEY(5, "k")
 end
-function nullAsObject() do
-    return HAS_KEY(null, "k")
+function booleanAsObject() do
+    return HAS_KEY(true, "k")
 end
 function booleanKey() do
     return HAS_KEY({"true": 1}, true)
@@ -27,7 +27,7 @@ end
 multi r do
     thread textNotParsed: textNotParsed()
     thread numberAsObject: numberAsObject()
-    thread nullAsObject: nullAsObject()
+    thread booleanAsObject: booleanAsObject()
     thread booleanKey: booleanKey()
     thread fractionKey: fractionKey()
     thread wrongKeyAfterAMissingOne: wrongKeyAfterAMissingOne()

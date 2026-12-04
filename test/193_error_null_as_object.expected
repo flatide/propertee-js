@@ -1,0 +1,12 @@
+[THREAD ERROR] Runtime Error at line 4:12: Addition requires numeric or string operands. Got object + number
+[THREAD ERROR] Runtime Error at line 7:12: Relational operator '>' requires number operands. Got object and number
+[THREAD ERROR] Runtime Error at line 10:12: Property 'name' does not exist
+[THREAD ERROR] Runtime Error at line 13:5: Property 'a' does not exist
+[THREAD ERROR] Runtime Error at line 16:12: PUSH() requires an array argument
+[THREAD ERROR] Runtime Error at line 19:9: 'otherwise' needs a Result, but the value on its left is an object
+arithmetic false Runtime Error at line 4:12: Addition requires numeric or string operands. Got object + number
+comparison false Runtime Error at line 7:12: Relational operator '>' requires number operands. Got object and number
+memberNotThere false Runtime Error at line 10:12: Property 'name' does not exist
+memberOfNothing false Runtime Error at line 13:5: Property 'a' does not exist
+arrayFunction false Runtime Error at line 16:12: PUSH() requires an array argument
+notAResult false Runtime Error at line 19:9: 'otherwise' needs a Result, but the value on its left is an object

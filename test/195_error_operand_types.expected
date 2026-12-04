@@ -1,0 +1,34 @@
+[THREAD ERROR] Runtime Error at line 5:12: Addition requires numeric or string operands. Got array + number
+[THREAD ERROR] Runtime Error at line 8:12: Arithmetic operator '-' requires numeric operands
+[THREAD ERROR] Runtime Error at line 11:12: Arithmetic operator '*' requires numeric operands
+[THREAD ERROR] Runtime Error at line 14:12: Arithmetic operator '/' requires numeric operands
+[THREAD ERROR] Runtime Error at line 17:12: Arithmetic operator '%' requires numeric operands
+[THREAD ERROR] Runtime Error at line 20:12: Relational operator '>' requires number operands. Got array and number
+[THREAD ERROR] Runtime Error at line 23:12: Relational operator '<=' requires number operands. Got number and object
+[THREAD ERROR] Runtime Error at line 26:12: Unary minus requires a numeric operand. Got array
+[THREAD ERROR] Runtime Error at line 29:12: Logical NOT requires a boolean operand. Got number
+[THREAD ERROR] Runtime Error at line 32:12: Logical OR requires boolean operands. Got array
+[THREAD ERROR] Runtime Error at line 35:5: Cannot iterate over number
+[THREAD ERROR] Runtime Error at line 40:12: PUSH() requires an array argument
+[THREAD ERROR] Runtime Error at line 43:12: POP() requires an array argument
+[THREAD ERROR] Runtime Error at line 46:12: JOIN() requires an array argument
+[THREAD ERROR] Runtime Error at line 49:12: CONCAT() requires an array argument
+[THREAD ERROR] Runtime Error at line 52:14: Variable 'nope' is not defined in local scope. Use ::nope to access the global variable.
+[THREAD ERROR] Runtime Error at line 55:12: Property '[ 1 ]' does not exist
+add false Runtime Error at line 5:12: Addition requires numeric or string operands. Got array + number
+subtract false Runtime Error at line 8:12: Arithmetic operator '-' requires numeric operands
+multiply false Runtime Error at line 11:12: Arithmetic operator '*' requires numeric operands
+divide false Runtime Error at line 14:12: Arithmetic operator '/' requires numeric operands
+modulo false Runtime Error at line 17:12: Arithmetic operator '%' requires numeric operands
+relational false Runtime Error at line 20:12: Relational operator '>' requires number operands. Got array and number
+relationalNull false Runtime Error at line 23:12: Relational operator '<=' requires number operands. Got number and object
+negate false Runtime Error at line 26:12: Unary minus requires a numeric operand. Got array
+notOperand false Runtime Error at line 29:12: Logical NOT requires a boolean operand. Got number
+logical false Runtime Error at line 32:12: Logical OR requires boolean operands. Got array
+loopOver false Runtime Error at line 35:5: Cannot iterate over number
+push false Runtime Error at line 40:12: PUSH() requires an array argument
+pop false Runtime Error at line 43:12: POP() requires an array argument
+join false Runtime Error at line 46:12: JOIN() requires an array argument
+concat false Runtime Error at line 49:12: CONCAT() requires an array argument
+keyNotDefined false Runtime Error at line 52:14: Variable 'nope' is not defined in local scope. Use ::nope to access the global variable.
+keyOfANumber false Runtime Error at line 55:12: Property '[ 1 ]' does not exist

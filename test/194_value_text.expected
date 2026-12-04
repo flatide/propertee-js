@@ -1,0 +1,11 @@
+[ 1, 'a', [ 2.5, true ], { "k": 'v' } ]
+{ "name": 'Alice', "tags": [ 'x' ], "none": null, "empty": {} }
+list: [ 1, 'a', [ 2.5, true ], { "k": 'v' } ]
+{ "name": 'Alice', "tags": [ 'x' ], "none": null, "empty": {} } is obj
+[]{}nulltrue1.5
+{ "true": 'boolean', "[ 1, 'b' ]": 'array', "{}": 'empty object', "null": 'null', "{ "k": 1 }": 'object', "1.5": 'decimal' }
+boolean array empty object null object decimal
+boolean array empty object null object decimal
+[ 'true', '[ 1, 'b' ]', '{}', 'null', '{ "k": 1 }', '1.5' ]
+true true
+{ "2": 'two' } two two

@@ -321,7 +321,7 @@ if (scriptFile && existsSync(resolve(scriptFile))) {
                 console.log('(no variables)');
             } else {
                 for (const [k, v] of Object.entries(vars)) {
-                    // TEE_NULL-aware: plain stringify would drop null-valued keys (spec v0.8.0)
+                    // TEE_NULL-aware: plain stringify would write {} for null (spec v0.41.0)
                     console.log(`  ${k} = ${JSON.stringify(v === TEE_NULL ? null : v, (key, x) => x === TEE_NULL ? null : x)}`);
                 }
             }

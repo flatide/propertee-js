@@ -1,4 +1,5 @@
-// Test: JSON null round-trips losslessly (spec v0.8.0 #4)
+// Test: JSON null round-trips losslessly (spec v0.8.0 #4), though null and {} are one value
+// (spec v0.41.0): only how each is written differs
 src = "{\"a\":null,\"b\":{},\"c\":[1,null]}"
 res = JSON_PARSE(src)
 PRINT(res.ok)

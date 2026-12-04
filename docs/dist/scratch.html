@@ -334,7 +334,7 @@ PRINT("r3.status:", result.r3.value.status)`
                 const mainGenerator = visitor.visitRoot(tree);
                 const result = await scheduler.run(mainGenerator);
 
-                // TEE_NULL-aware stringify: plain stringify drops null-valued keys (spec v0.8.0)
+                // TEE_NULL-aware stringify: plain stringify would write {} for null (spec v0.41.0)
                 const teeStringify = (value, indent) => JSON.stringify(
                     value === TEE_NULL ? null : value, (k, v) => v === TEE_NULL ? null : v, indent);
 

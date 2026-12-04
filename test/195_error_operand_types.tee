@@ -1,0 +1,78 @@
+// A type error names the operator or the function, and where the message says what it got, the
+// types are as TYPE_OF names them: an array is "array", null is "object". A variable that is not
+// defined is an error as a computed key too. Each is caught here as its thread's error Result
+function add() do
+    return [1] + 1
+end
+function subtract() do
+    return "a" - 1
+end
+function multiply() do
+    return [1] * 2
+end
+function divide() do
+    return 1 / "a"
+end
+function modulo() do
+    return true % 2
+end
+function relational() do
+    return [1] > 1
+end
+function relationalNull() do
+    return 1 <= null
+end
+function negate() do
+    return -[1]
+end
+function notOperand() do
+    return not 1
+end
+function logical() do
+    return [1] or true
+end
+function loopOver() do
+    loop v in 5 do
+        PRINT(v)
+    end
+end
+function push() do
+    return PUSH({}, 1)
+end
+function pop() do
+    return POP("a")
+end
+function join() do
+    return JOIN(1, ",")
+end
+function concat() do
+    return CONCAT([1], 2)
+end
+function keyNotDefined(o) do
+    return o.$nope
+end
+function keyOfANumber(x) do
+    return x.$([1])
+end
+multi r do
+    thread add: add()
+    thread subtract: subtract()
+    thread multiply: multiply()
+    thread divide: divide()
+    thread modulo: modulo()
+    thread relational: relational()
+    thread relationalNull: relationalNull()
+    thread negate: negate()
+    thread notOperand: notOperand()
+    thread logical: logical()
+    thread loopOver: loopOver()
+    thread push: push()
+    thread pop: pop()
+    thread join: join()
+    thread concat: concat()
+    thread keyNotDefined: keyNotDefined({})
+    thread keyOfANumber: keyOfANumber(5)
+end
+loop k, e in r do
+    PRINT(k, e.ok, e.value)
+end

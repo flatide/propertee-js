@@ -1,0 +1,17 @@
+true true false object
+0 [] [] []
+false not there
+loops 0
+null null null null null null {}
+text: null null {"held":null,"list":[null,{}]}
+true 0 true false
+true true true true
+{} {} {} {} {}
+{ "a": 1 } { "a": 1 }
+{ "name": 'Alice' } null object {"name":"Alice"}
+{"manager":null,"list":[1,null],"deep":{"x":null},"tags":{}}
+{"manager":{"name":"Bob"},"list":[1,{"seen":true}],"deep":{"x":{"y":1,"z1":2}},"tags":{}}
+{"manager":null,"list":[1,null],"deep":{"x":null},"tags":{}}
+{ "filled": true } { "filled": true } null
+{ "count": 1 }
+done null stopped asked to stop

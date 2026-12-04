@@ -81,7 +81,7 @@ const schedulerContent = convertToGlobal('Scheduler.js', 'Scheduler', {
     ThreadStop: 'ThreadStop'
 });
 
-// CustomVisitor (depends on ProperTeeVisitor; also exposes the TEE_NULL value — spec v0.8.0)
+// CustomVisitor (depends on ProperTeeVisitor; also exposes the TEE_NULL value — spec v0.41.0)
 const customVisitorContent = convertToGlobal('ProperTeeCustomVisitor.js', 'ProperTeeCustomVisitor', {
     ProperTeeVisitor: 'ProperTeeVisitor'
 }, ['TEE_NULL']);

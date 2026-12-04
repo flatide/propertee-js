@@ -1,4 +1,4 @@
-// Test: null in a condition is a runtime error (spec v0.8.0 #4 + v0.7.0 #1)
+// Test: null in a condition is a runtime error, as {} is — null is an object (spec v0.41.0)
 x = null
 if x == null then
     PRINT("explicit comparison works")

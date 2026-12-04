@@ -990,8 +990,8 @@ PRINT("Hello, World!")</textarea>
     <script src="dist/propertee-bundle.js"></script>
 
     <script>
-        // JSON.stringify that serializes the interpreter's TEE_NULL (a Symbol — spec v0.8.0)
-        // as JSON null; plain stringify would silently DROP null-valued object keys.
+        // JSON.stringify that serializes the interpreter's TEE_NULL (the empty object written
+        // `null` — spec v0.41.0) as JSON null; plain stringify would write {}.
         function teeStringify(value, indent) {
             return JSON.stringify(value === TEE_NULL ? null : value,
                 (k, v) => v === TEE_NULL ? null : v, indent);

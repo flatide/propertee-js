@@ -41,14 +41,16 @@ async function expect(source, expected) {
 }
 const missing = (at, key) => `Runtime Error at line ${at}: Property '${key}' does not exist`;
 
-// A number or boolean has no properties, read or written; nor does a string or null take one.
+// A number or boolean has no properties, read or written; nor does a string take one. null is the
+// empty object (spec v0.41.0): it has none to read, and one written into it makes an object.
 await expect('x = 1\nPRINT(x.foo)', missing('2:7', 'foo'));
 await expect('x = 1.5\nPRINT(x.$(1))', missing('2:7', '1'));
 await expect('b = false\nk = "z"\nPRINT(b.$k)', missing('3:7', 'z'));
 await expect('x = 1\nx.foo = 2', missing('2:1', 'foo'));
 await expect('o = {"n": 1}\no.n.k = 2', missing('2:1', 'k'));
 await expect('s = "abc"\ns.x = 1', missing('2:1', 'x'));
-await expect('n = null\nn.x = 1', missing('2:1', 'x'));
+await expect('n = null\nPRINT(n.x)', missing('2:7', 'x'));
+await expect('n = null\nn.x = 1\nPRINT(n)', '{ "x": 1 }');
 
 // Names an object inherits from Object.prototype are not its keys.
 await expect('o = {"a": 1}\nPRINT(o.toString)', missing('2:7', 'toString'));

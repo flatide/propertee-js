@@ -1,9 +1,10 @@
-// Test: null literal — first-class JSON data value (spec v0.8.0 #4)
+// Test: null literal — the empty object, written the way JSON writes it (spec v0.41.0; a seventh
+// type from spec v0.8.0 #4 until then)
 x = null
 PRINT(x)
 PRINT(TYPE_OF(x))
 
-// Equality: null equals only null
+// Equality: null is the empty object
 PRINT(null == null)
 PRINT(null == {})
 PRINT(null == 0)
@@ -25,8 +26,9 @@ PRINT(TO_STRING(null))
 y = x
 PRINT(y == null)
 
-// The language never produces null: no-return functions still yield {}
+// The language never writes null: a function without a return gives {}, which equals null
 function noop() do
 end
 PRINT(noop() == {})
 PRINT(noop() == null)
+PRINT(noop())

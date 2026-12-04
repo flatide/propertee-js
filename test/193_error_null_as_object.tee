@@ -1,0 +1,32 @@
+// spec v0.41.0: what fails on {} fails on null, with the same message — null is an object, and
+// the messages name it so. Each failure is caught here as its thread's error Result
+function arithmetic() do
+    return null + 1
+end
+function comparison() do
+    return null > 1
+end
+function memberNotThere(x) do
+    return x.name
+end
+function memberOfNothing(x) do
+    x.a.b = 1
+end
+function arrayFunction() do
+    return PUSH(null, 1)
+end
+function notAResult() do
+    v = null otherwise 1
+    return v
+end
+multi r do
+    thread arithmetic: arithmetic()
+    thread comparison: comparison()
+    thread memberNotThere: memberNotThere(null)
+    thread memberOfNothing: memberOfNothing(null)
+    thread arrayFunction: arrayFunction()
+    thread notAResult: notAResult()
+end
+loop k, e in r do
+    PRINT(k, e.ok, e.value)
+end
