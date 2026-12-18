@@ -1,0 +1,99 @@
+// spec v0.45.0: PROGRESS(value) says how far the calling thread has come. A monitor reads a
+// worker's progress in its thread information; nothing of it is left in the result collection.
+
+// A worker's progress is {} until it gives one, then the value it gave last — a copy of it.
+function steps(n) do
+    loop i in [1..n] do
+        PROGRESS(i + "/" + n)
+    end
+    return n
+end
+function silent() do
+    return "nothing given"
+end
+function counts() do
+    state = {"done": 1, "of": 2}
+    PROGRESS(state)
+    state.done = 2
+    return state
+end
+multi r do
+    thread a: steps(3)
+    thread b: silent()
+    thread c: counts()
+    thread d: PROGRESS("the thread's function itself")
+    thread e: PROGRESS()
+    thread f: PROGRESS(1, 2)
+monitor 100
+    if r.a.status == "done" and r.b.status == "done" and r.c.status == "done" then
+        PRINT(KEYS(r.a.value))
+        PRINT("a:", r.a.value.progress, "-", r.a.value.returnValue)
+        PRINT("b:", r.b.value.progress, "-", r.b.value.returnValue)
+        PRINT("c:", r.c.value.progress, "-", r.c.value.returnValue)
+        PRINT("d:", r.d.status, r.d.value.progress, "-", r.d.value.returnValue)
+        PRINT("e:", r.e.status, r.e.value.progress)
+    end
+end
+// outside the monitor an entry is the ordinary Result
+PRINT(r.a.value, r.b.value, r.c.value, r.d.value)
+PRINT(r.e.value)
+PRINT(r.f.value)
+
+// The monitor sees a worker's progress while the worker runs, and still after it has ended.
+function counter() do
+    i = 0
+    loop true infinite do
+        i = i + 1
+        PROGRESS(i)
+        SLEEP(20)
+    end
+    onstop how do
+        return i >= 3
+    end
+end
+multi s do
+    thread w: counter()
+monitor 50
+    seen = s.w.value.progress
+    if s.w.status == "running" and TYPE_OF(seen) == "number" and seen >= 3 then
+        PRINT("the monitor saw the running worker at 3 or more")
+        STOP_THREAD("w")
+    end
+    if s.w.status == "stopped" then
+        PRINT("stopped, and its progress is still a", TYPE_OF(s.w.value.progress))
+    end
+end
+PRINT(s.w.status, s.w.value)
+
+// In a monitor body PROGRESS is the progress of the thread that runs the block: here a worker
+// of the outer block, whose monitor reads what the inner monitor gave.
+function batch() do
+    multi inner do
+        thread x: steps(2)
+        thread y: steps(2)
+        thread z: steps(2)
+    monitor 50
+        finished = 0
+        loop key, entry in inner do
+            if entry.status == "done" then
+                finished = finished + 1
+            end
+        end
+        PROGRESS(finished + " of " + LEN(inner) + " done")
+    end
+    return LEN(inner)
+end
+multi outer do
+    thread all: batch()
+    thread one: steps(1)
+monitor 50
+    if outer.all.status == "done" and outer.one.status == "done" then
+        PRINT("all:", outer.all.value.progress)
+        PRINT("one:", outer.one.value.progress)
+    end
+end
+PRINT(outer.all.value, outer.one.value)
+
+// Outside a multi block it is the main thread's progress: no monitor reads it, a host may.
+PRINT(PROGRESS("half way"))
+PRINT(PROGRESS({"done": 5, "of": 10}), PROGRESS(null), PROGRESS({}))

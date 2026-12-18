@@ -5384,6 +5384,9 @@ class ThreadContext {
         this.shellObservation = null;
         this.functionName = null;
 
+        // What PROGRESS last gave for this thread (spec v0.45.0); undefined until it has.
+        this.progress = undefined;
+
         // Per-thread source position for debugger callbacks. Keeping it off the Scheduler avoids
         // an async/worker yield inheriting another logical thread's last line.
         this.debugLine = null;
@@ -6022,6 +6025,8 @@ class Scheduler {
                 key: key,
                 functionName: child.functionName || child.name,
                 state: entry.status,
+                // what PROGRESS last gave for the worker (spec v0.45.0); {} until it has
+                progress: child.progress === undefined ? {} : this.visitor.deepCopy(child.progress),
                 returnValue: returnValue,
                 shell: this._monitorShell(child)
             };
@@ -6884,12 +6889,12 @@ function matchObject(match) {
 }
 
 // Interpreter-dispatched names cannot be replaced by host registrations (spec v0.13.0; PRINTF
-// since v0.30.0, STOP_THREAD/KILL_THREAD since v0.39.0).
-const INTERPRETER_DISPATCHED = new Set(['PRINT', 'PRINTF', 'SLEEP', 'FAIL', 'UNWRAP', 'STOP_THREAD', 'KILL_THREAD']);
+// since v0.30.0, STOP_THREAD/KILL_THREAD since v0.39.0, PROGRESS since v0.45.0).
+const INTERPRETER_DISPATCHED = new Set(['PRINT', 'PRINTF', 'SLEEP', 'FAIL', 'UNWRAP', 'STOP_THREAD', 'KILL_THREAD', 'PROGRESS']);
 function requireReplaceableName(name) {
     if (INTERPRETER_DISPATCHED.has(name)) {
         throw new Error(`Cannot register an external function named '${name}': ` +
-            'interpreter-dispatched names (PRINT, PRINTF, SLEEP, FAIL, UNWRAP, STOP_THREAD, KILL_THREAD) cannot be replaced');
+            'interpreter-dispatched names (PRINT, PRINTF, SLEEP, FAIL, UNWRAP, STOP_THREAD, KILL_THREAD, PROGRESS) cannot be replaced');
     }
     return name;
 }
@@ -7818,7 +7823,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
     // Every ALL-CAPS name callable on this instance: the built-in catalog and host-registered
     // externals (registerExternal/registerExternalAsync write into the same `functions` table),
     // plus the interpreter-dispatched FAIL/UNWRAP (spec v0.10.0 — dispatched for line:col errors,
-    // never in the table) and STOP_THREAD/KILL_THREAD (spec v0.39.0). Wiring-independent: a bare visitor enumerates the full default set.
+    // never in the table), STOP_THREAD/KILL_THREAD (spec v0.39.0) and PROGRESS (spec v0.45.0). Wiring-independent: a bare visitor enumerates the full default set.
     /** Host entry for `_ARGS` (spec v0.20.0) — ignored when a props key named _ARGS was supplied. */
     setArgs(args) {
         if (this._argsFromProps || !args) return;
@@ -7826,7 +7831,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
     }
 
     knownFunctionNames() {
-        const names = new Set(['FAIL', 'UNWRAP', 'STOP_THREAD', 'KILL_THREAD']);
+        const names = new Set(['FAIL', 'UNWRAP', 'STOP_THREAD', 'KILL_THREAD', 'PROGRESS']);
         for (const name of Object.keys(this.functions)) {
             if (/^[A-Z][A-Z0-9_]*$/.test(name)) names.add(name);
         }
@@ -9564,6 +9569,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
         }
 
         if (funcName === 'STOP_THREAD' || funcName === 'KILL_THREAD') return this._stopThreadCall(funcName, args, ctx);
+        if (funcName === 'PROGRESS') return this._progressCall(args, ctx);
 
         // SLEEP's argument errors carry the call site's line:col too, as in the reference runtime
         // (spec v0.36.0); the builtin table entry still makes the scheduler command.
@@ -9601,6 +9607,19 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
             : this.activeThread?.inMonitorContext ? 'Stopped by the monitor'
             : `Stopped by thread '${this.activeThread._resultKeyName}'`;
         for (const target of targets) this._scheduler.stopThread(target, funcName === 'KILL_THREAD', message, reason);
+        return {};
+    }
+
+    // PROGRESS(value) (spec v0.45.0): how far the calling thread has come. The value is kept, as a
+    // copy, in place of the one before; a worker's is read by its block's monitor in the thread
+    // information. In a monitor body it is the progress of the thread that runs the block.
+    _progressCall(args, ctx) {
+        if (args.length !== 1) throw this.createError('PROGRESS() requires a value argument', ctx);
+        let thread = this.activeThread;
+        if (thread?.inMonitorContext) {
+            thread = this._scheduler ? this._scheduler.threads.get(thread._monitorParentId) : null;
+        }
+        if (thread) thread.progress = this.deepCopy(args[0]);
         return {};
     }
 
@@ -9890,6 +9909,19 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
                         if (stop) throw stop;
                         return {};
                     })(),
+                    localScope: null,
+                    module: spawn.module
+                });
+            } else if (spawn.funcName === 'PROGRESS') {
+                // `thread a: PROGRESS(value)` (spec v0.45.0): the thread gives its own progress and
+                // ends. Interpreter-dispatched, so it is not in the built-in table below.
+                const self = this;
+                const capturedArgs = spawn.args;
+                const spawnCtx = spawn.ctx;
+                specs.push({
+                    name: `builtin-PROGRESS-${i}`,
+                    functionName: 'PROGRESS',
+                    generator: (function*() { return self._progressCall(capturedArgs, spawnCtx); })(),
                     localScope: null,
                     module: spawn.module
                 });

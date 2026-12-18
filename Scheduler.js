@@ -486,6 +486,8 @@ export default class Scheduler {
                 key: key,
                 functionName: child.functionName || child.name,
                 state: entry.status,
+                // what PROGRESS last gave for the worker (spec v0.45.0); {} until it has
+                progress: child.progress === undefined ? {} : this.visitor.deepCopy(child.progress),
                 returnValue: returnValue,
                 shell: this._monitorShell(child)
             };

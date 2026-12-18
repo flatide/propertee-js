@@ -80,6 +80,9 @@ class ThreadContext {
         this.shellObservation = null;
         this.functionName = null;
 
+        // What PROGRESS last gave for this thread (spec v0.45.0); undefined until it has.
+        this.progress = undefined;
+
         // Per-thread source position for debugger callbacks. Keeping it off the Scheduler avoids
         // an async/worker yield inheriting another logical thread's last line.
         this.debugLine = null;
