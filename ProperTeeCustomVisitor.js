@@ -678,9 +678,9 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
         this.inThreadContext = false;
         this.currentFunctionContext = null;
 
-        // SPAWN collection (used during multi block setup)
-        this._inMultiSetup = false;
-        this._collectedSpawns = null;
+        // SPAWN collection: the multi setup phases running, innermost last — the main thread's
+        // when no scheduler runs it; a scheduled thread has its own (ThreadContext.setupSpawns)
+        this.setupSpawns = [];
 
         // Active thread context (set by scheduler)
         this.activeThread = null;
@@ -1717,6 +1717,11 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
         return this.activeThread ? this.activeThread.currentModule : this.currentModule;
     }
 
+    // The multi setup phases the running thread is in, innermost last
+    _getSetupSpawns() {
+        return this.activeThread ? this.activeThread.setupSpawns : this.setupSpawns;
+    }
+
     _functionMap() {
         const module = this._getCurrentModule();
         return module ? module.functions : this.userDefinedFunctions;
@@ -2493,13 +2498,13 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
         return yield* this.visit(ctx.spawnStmt());
     }
 
-    _resolveAndValidateDynamicKey(keyValue, ctx) {
+    _resolveAndValidateDynamicKey(keyValue, ctx, spawns) {
         const key = this.functions['TO_STRING'](keyValue);
         if (key.length === 0) {
             return null; // treat empty as unnamed (auto-keyed)
         }
         // Duplicate key check
-        for (const existing of this._collectedSpawns) {
+        for (const existing of spawns) {
             if (existing.resultKey !== null && existing.resultKey === key) {
                 throw this.createError(`Duplicate result key '${key}' in multi block`, ctx);
             }
@@ -2530,7 +2535,11 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
 
     *visitSpawnKeyStmt(ctx) {
         this._checkKeywordAllowed('thread', ctx);
-        if (!this._inMultiSetup) {
+        // The innermost multi setup this thread is in. Taken now: evaluating the key and the
+        // arguments may run a multi block of its own, or let other threads run.
+        const setups = this._getSetupSpawns();
+        const spawns = setups.length > 0 ? setups[setups.length - 1] : null;
+        if (!spawns) {
             throw this.createError('thread can only be used inside multi blocks', ctx);
         }
         const funcCallCtx = ctx.functionCall();
@@ -2593,13 +2602,13 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
                         }
                     }
                 }
-                keyName = this._resolveAndValidateDynamicKey(keyValue, ctx);
+                keyName = this._resolveAndValidateDynamicKey(keyValue, ctx, spawns);
             } else if (ctorName === 'EvalAccessContext') {
                 const keyValue = yield* this.visit(accessCtx.expression());
-                keyName = this._resolveAndValidateDynamicKey(keyValue, ctx);
+                keyName = this._resolveAndValidateDynamicKey(keyValue, ctx, spawns);
             }
             // Duplicate key check
-            for (const existing of this._collectedSpawns) {
+            for (const existing of spawns) {
                 if (existing.resultKey !== null && existing.resultKey === keyName) {
                     throw this.createError(`Duplicate result key '${keyName}' in multi block`, ctx);
                 }
@@ -2614,7 +2623,7 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
             }
         }
 
-        this._collectedSpawns.push({ funcName, module, args, resultKey: keyName, ctx: funcCallCtx });
+        spawns.push({ funcName, module, args, resultKey: keyName, ctx: funcCallCtx });
         return null;
     }
 
@@ -3522,22 +3531,23 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
             moduleSnapshots[identity] = this.deepCopy(moduleGlobals);
         }
 
-        // Setup phase: execute the block body, collecting SPAWN specs
+        // Setup phase: execute the block body, collecting SPAWN specs into this block's own
+        // list, on the running thread's stack of setups (a multi inside it pushes its own).
         // Push a scope so setup variables don't leak (:: required for globals, like functions)
-        this._inMultiSetup = true;
-        this._collectedSpawns = [];
+        const spawns = [];
+        const setups = this._getSetupSpawns();
+        setups.push(spawns);
         scopeStack.push({});
 
         try {
             yield* this.visitBlock(ctx.block());
         } finally {
             scopeStack.pop();
-            this._inMultiSetup = false;
+            setups.pop();
         }
 
         // If no spawns were collected, assign empty object if resultVarName set
-        if (this._collectedSpawns.length === 0) {
-            this._collectedSpawns = null;
+        if (spawns.length === 0) {
             if (resultVarName !== null) {
                 if (scopeStack.length > 0) {
                     scopeStack[scopeStack.length - 1][resultVarName] = {};
@@ -3551,14 +3561,14 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
         // Resolve auto-keys for unnamed threads and check for collisions
         const allKeys = new Set();
         let autoPos = 1;
-        for (let i = 0; i < this._collectedSpawns.length; i++) {
-            const spawn = this._collectedSpawns[i];
+        for (let i = 0; i < spawns.length; i++) {
+            const spawn = spawns[i];
             if (spawn.resultKey !== null && spawn.resultKey !== undefined) {
                 allKeys.add(spawn.resultKey);
             }
         }
-        for (let i = 0; i < this._collectedSpawns.length; i++) {
-            const spawn = this._collectedSpawns[i];
+        for (let i = 0; i < spawns.length; i++) {
+            const spawn = spawns[i];
             if (spawn.resultKey === null || spawn.resultKey === undefined) {
                 const autoKey = "#" + autoPos;
                 if (allKeys.has(autoKey)) {
@@ -3574,8 +3584,8 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
         const resultKeyNames = [];
         const specs = [];
 
-        for (let i = 0; i < this._collectedSpawns.length; i++) {
-            const spawn = this._collectedSpawns[i];
+        for (let i = 0; i < spawns.length; i++) {
+            const spawn = spawns[i];
             resultKeyNames.push(spawn.resultKey);
 
             if (this.ignoredFunctions.has(spawn.funcName)) {
@@ -3692,8 +3702,6 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
                 throw this.createError(`Unknown function '${spawn.funcName}'`, spawn.ctx);
             }
         }
-
-        this._collectedSpawns = null;
 
         // Monitor spec
         let monitorSpec = null;

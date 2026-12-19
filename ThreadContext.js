@@ -55,6 +55,11 @@ class ThreadContext {
         // MULTI block result vars
         this.multiResultVars = new Map();
 
+        // The multi setup phases this thread is running, innermost last: each one's list of
+        // `thread` statements. Each thread has its own, as in the reference runtime, so two
+        // workers can set up blocks of their own at once and a multi inside a setup has its own.
+        this.setupSpawns = [];
+
         // Thread result (set when completed)
         this.result = null;
 

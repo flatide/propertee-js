@@ -234,6 +234,17 @@ else
         echo "$actual" | head -20 | sed 's/^/  /'
         FAIL=$((FAIL + 1))
     fi
+
+    # Runtime test: each thread sets up its own multi blocks (as on the Java runtime).
+    actual=$(node "$SCRIPT_DIR/run_multi_setup_test.js" 2>&1)
+    if [ "$actual" = "OK" ]; then
+        printf "${GREEN}PASS${NC} multi_setup_per_thread (runtime)\n"
+        PASS=$((PASS + 1))
+    else
+        printf "${RED}FAIL${NC} multi_setup_per_thread (runtime)\n"
+        echo "$actual" | head -20 | sed 's/^/  /'
+        FAIL=$((FAIL + 1))
+    fi
 fi
 
 echo ""
