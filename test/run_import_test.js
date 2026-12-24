@@ -32,7 +32,9 @@ const output = [];
 const modules = resolver({
     ok: 'function value() do return 7 end\n',
     outer: 'import inner as i\nfunction value() do return 1 end\n',
-    isolated: 'function read() do return ::secret end\n'
+    isolated: 'function read() do return ::secret end\n',
+    threads: 'function echo(x) do return x end\n'
+        + 'function start() do\n    thread d: ecko(1)\n    thread e: echo(1, 2)\n    thread f: ABS("a")\nend\n'
 });
 const visitor = new ProperTeeCustomVisitor({}, {}, {
     stdout: (...args) => output.push(args.join(' ')),
@@ -65,5 +67,31 @@ try {
         && e.message.includes("Variable 'secret' is not defined");   // the spec's message (v0.37.0 fix)
 }
 check(isolatedFailure, 'module globals were not isolated from entry globals');
+
+// A `thread` statement's call that fails is reported where the statement stands: in the entry when it
+// calls an imported function, in the module when the module's function holds the statement.
+const threadErrors = [];
+await evaluate(new ProperTeeCustomVisitor({}, {}, {
+    stdout: () => {},
+    stderr: (...args) => threadErrors.push(args.join(' '))
+}, { sourceId: 'entry.tee', moduleResolver: modules }), `import threads as t
+multi r do
+    thread a: t::ecko(1)
+    thread b: t::echo(1, 2)
+    thread c: ABS("a")
+    t::start()
+end
+`);
+const at = (place, message) => `[THREAD ERROR] Runtime Error at ${place}: ${message}`;
+const expectedErrors = [
+    at('entry.tee line 3:15', "Unknown function 'ecko'"),
+    at('entry.tee line 4:15', "Function 'echo' expects 1 argument(s), but 2 were provided"),
+    at('entry.tee line 5:15', 'ABS() requires numeric arguments'),
+    at('module:threads line 3:15', "Unknown function 'ecko'"),
+    at('module:threads line 4:15', "Function 'echo' expects 1 argument(s), but 2 were provided"),
+    at('module:threads line 5:15', 'ABS() requires numeric arguments')
+];
+check(threadErrors.join('\n') === expectedErrors.join('\n'),
+    `thread statement errors:\n${threadErrors.join('\n')}`);
 
 console.log('OK');

@@ -245,6 +245,17 @@ else
         echo "$actual" | head -20 | sed 's/^/  /'
         FAIL=$((FAIL + 1))
     fi
+
+    # Runtime test: what fails in a thread statement's call is that thread's (as on the Java runtime).
+    actual=$(node "$SCRIPT_DIR/run_thread_call_test.js" 2>&1)
+    if [ "$actual" = "OK" ]; then
+        printf "${GREEN}PASS${NC} thread_call (runtime)\n"
+        PASS=$((PASS + 1))
+    else
+        printf "${RED}FAIL${NC} thread_call (runtime)\n"
+        echo "$actual" | head -20 | sed 's/^/  /'
+        FAIL=$((FAIL + 1))
+    fi
 fi
 
 echo ""
