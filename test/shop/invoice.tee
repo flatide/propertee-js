@@ -1,0 +1,38 @@
+import shop.settings as config
+import shop.text as text
+
+PRINT("invoice: top level must not run")
+
+function total(prices) do
+    return text::label("total") + " " + SUM(prices) + " " + config::currency()
+end
+
+function use_currency(name) do
+    config::init(name)
+end
+
+function label(name) do
+    return text::label(name)
+end
+
+function copies(list) do
+    changed = text::mark(list)
+    changed.2 = "invoice"
+    return [list, changed]
+end
+
+function set_note(value) do
+    text::set_note(value)
+end
+
+function note() do
+    return text::note()
+end
+
+function in_threads() do
+    multi r do
+        thread a: config::currency()
+        thread b: total([1, 2])
+    end
+    return [r.a.value, r.b.value]
+end

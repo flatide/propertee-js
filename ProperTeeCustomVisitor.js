@@ -1876,89 +1876,115 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
         return {};
     }
 
+    // Resolve and validate every import before the first statement: the entry's, and those of the
+    // modules it imports (spec v0.47.0), depth first in the order they are written. A run has one
+    // instance of a module and version, shared by every source that imports it.
     _loadImports(root) {
         const imports = root.importStmt ? root.importStmt() : [];
         if (!imports || imports.length === 0) return;
-        if (!this.moduleResolver) {
-            throw this.createError('import requires a module resolver', imports[0]);
-        }
-        const seenThisRoot = new Set();
-        const seenAliases = new Set();
-        const pending = [];
-        for (const imp of imports) {
-            const alias = imp.alias.text;
-            if (Object.prototype.hasOwnProperty.call(this.moduleAliases, alias) || seenAliases.has(alias)) {
-                throw this.createError(`Duplicate import alias '${alias}'`, imp);
-            }
-            seenAliases.add(alias);
-            const moduleId = imp.modulePath().getText();
-            let version = null;
-            if (imp.version) {
-                const text = imp.version.text;
-                if (!/^[1-9][0-9]*$/.test(text) || Number(text) > 2147483647) {
-                    throw this.createError('Module version must be a canonical positive integer', imp);
-                }
-                version = Number(text);
-            }
-            const request = { moduleId, version };
-            let source;
-            try {
-                source = typeof this.moduleResolver === 'function'
-                    ? this.moduleResolver(request) : this.moduleResolver.resolve(request);
-            } catch (e) {
-                throw this.createError(e?.message || `Cannot resolve module '${moduleId}'`, imp);
-            }
-            if (!source) throw this.createError(`Module '${moduleId}${version ? '.' + version : ''}' was not found`, imp);
-            if (source && typeof source.then === 'function') {
-                throw this.createError('JavaScript module resolvers must return source synchronously', imp);
-            }
-            const resolvedModuleId = source.moduleId || moduleId;
-            const resolvedVersion = source.version ?? null;
-            if (resolvedModuleId !== moduleId) {
-                throw this.createError(`Resolver returned module '${resolvedModuleId}' for '${moduleId}'`, imp);
-            }
-            if (version !== null && resolvedVersion !== version) {
-                throw this.createError(`Resolver returned version '${resolvedVersion}' for exact module '${moduleId}.${version}'`, imp);
-            }
-            if (resolvedVersion !== null && (!Number.isInteger(resolvedVersion)
-                    || resolvedVersion <= 0 || resolvedVersion > 2147483647)) {
-                throw this.createError(`Resolver returned invalid module version '${resolvedVersion}'`, imp);
-            }
-            if (typeof source.source !== 'string') {
-                throw this.createError(`Resolver returned no source for module '${moduleId}'`, imp);
-            }
-            const identity = resolvedVersion === null ? resolvedModuleId : `${resolvedModuleId}.${resolvedVersion}`;
-            if (seenThisRoot.has(identity)
-                    || Object.prototype.hasOwnProperty.call(this.modulesByIdentity, identity)) {
-                throw this.createError(`Duplicate import of module '${identity}'`, imp);
-            }
-            const sourceId = source.sourceId || identity;
-            const moduleRoot = this._parseModule(String(source.source ?? ''), sourceId, identity);
-            const nested = moduleRoot.importStmt ? moduleRoot.importStmt() : [];
-            if (nested.length > 0) {
-                throw this._sourceError(`Imported module '${identity}' cannot contain import statements`, nested[0], sourceId);
-            }
-            this._rejectModuleIfBlocked(moduleRoot, sourceId);
-            const module = { identity, moduleId: resolvedModuleId, version: resolvedVersion,
-                sourceId, variables: {}, functions: Object.create(null) };
-            for (const statement of moduleRoot.statement()) {
-                if (statement instanceof ProperTeeParser.FuncDefStmtContext) {
-                    const def = statement.functionDef();
-                    module.functions[def.funcName.text] = this._makeFunctionDef(def, module);
-                }
-            }
-            seenThisRoot.add(identity);
-            pending.push({ alias, identity, module });
-        }
+        const load = {
+            resolved: new Map(),   // the host is asked once per request, so a run has one "latest" version
+            modules: Object.assign(Object.create(null), this.modulesByIdentity),
+            path: []               // the modules whose imports are being loaded, outermost first
+        };
+        const aliases = this._importsOf(root, null, load);
         // Commit only after every source resolves, parses, and validates. This also keeps a
         // persistent REPL visitor unchanged when a later import in one snippet is invalid.
-        for (const { alias, identity, module } of pending) {
+        Object.assign(this.moduleAliases, aliases);
+        for (const [identity, module] of Object.entries(load.modules)) {
             this.modulesByIdentity[identity] = module;
-            this.moduleAliases[alias] = module;
             if (this.activeThread && !this.activeThread.inThreadContext) {
                 this.activeThread.moduleSnapshots[identity] = module.variables;
             }
         }
+    }
+
+    // What one source imports, by alias. `importer` is the module it is, or null for the entry.
+    _importsOf(root, importer, load) {
+        const aliases = Object.create(null);
+        const bound = importer ? aliases : Object.assign(Object.create(null), this.moduleAliases);
+        for (const imp of root.importStmt()) {
+            const fail = (message) => this._sourceError(message, imp, importer?.sourceId || this.sourceId);
+            const alias = imp.alias.text;
+            if (bound[alias]) throw fail(`Duplicate import alias '${alias}'`);
+            const source = this._resolveImport(imp, fail, load);
+            const { identity } = source;
+            if (Object.values(bound).some(module => module.identity === identity)) {
+                throw fail(`Duplicate import of module '${identity}'`);
+            }
+            const start = load.path.indexOf(identity);
+            if (start >= 0) {
+                throw fail(`Circular import: ${[...load.path.slice(start), identity].join(' -> ')}`);
+            }
+            const module = load.modules[identity] || this._loadModule(source, load);
+            bound[alias] = aliases[alias] = module;
+        }
+        return aliases;
+    }
+
+    _resolveImport(imp, fail, load) {
+        if (!this.moduleResolver) throw fail('import requires a module resolver');
+        const moduleId = imp.modulePath().getText();
+        let version = null;
+        if (imp.version) {
+            const text = imp.version.text;
+            if (!/^[1-9][0-9]*$/.test(text) || Number(text) > 2147483647) {
+                throw fail('Module version must be a canonical positive integer');
+            }
+            version = Number(text);
+        }
+        const requested = version === null ? moduleId : `${moduleId}.${version}`;
+        if (load.resolved.has(requested)) return load.resolved.get(requested);
+        const request = { moduleId, version };
+        let source;
+        try {
+            source = typeof this.moduleResolver === 'function'
+                ? this.moduleResolver(request) : this.moduleResolver.resolve(request);
+        } catch (e) {
+            throw fail(e?.message || `Cannot resolve module '${moduleId}'`);
+        }
+        if (!source) throw fail(`Module '${requested}' was not found`);
+        if (typeof source.then === 'function') {
+            throw fail('JavaScript module resolvers must return source synchronously');
+        }
+        const resolvedModuleId = source.moduleId || moduleId;
+        const resolvedVersion = source.version ?? null;
+        if (resolvedModuleId !== moduleId) {
+            throw fail(`Resolver returned module '${resolvedModuleId}' for '${moduleId}'`);
+        }
+        if (version !== null && resolvedVersion !== version) {
+            throw fail(`Resolver returned version '${resolvedVersion}' for exact module '${requested}'`);
+        }
+        if (resolvedVersion !== null && (!Number.isInteger(resolvedVersion)
+                || resolvedVersion <= 0 || resolvedVersion > 2147483647)) {
+            throw fail(`Resolver returned invalid module version '${resolvedVersion}'`);
+        }
+        if (typeof source.source !== 'string') {
+            throw fail(`Resolver returned no source for module '${moduleId}'`);
+        }
+        const identity = resolvedVersion === null ? moduleId : `${moduleId}.${resolvedVersion}`;
+        const resolved = { identity, moduleId, version: resolvedVersion,
+            sourceId: source.sourceId || identity, text: source.source };
+        load.resolved.set(requested, resolved);
+        return resolved;
+    }
+
+    _loadModule({ identity, moduleId, version, sourceId, text }, load) {
+        const root = this._parseModule(text, sourceId, identity);
+        this._rejectModuleIfBlocked(root, sourceId);
+        const module = { identity, moduleId, version, sourceId, variables: {},
+            functions: Object.create(null), aliases: null };
+        for (const statement of root.statement()) {
+            if (statement instanceof ProperTeeParser.FuncDefStmtContext) {
+                const def = statement.functionDef();
+                module.functions[def.funcName.text] = this._makeFunctionDef(def, module);
+            }
+        }
+        load.path.push(identity);
+        module.aliases = this._importsOf(root, module, load);
+        load.path.pop();
+        load.modules[identity] = module;
+        return module;
     }
 
     _parseModule(source, sourceId, identity) {
@@ -3408,10 +3434,9 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
     }
 
     _resolveModuleAlias(alias, ctx) {
-        if (this._getCurrentModule()) {
-            throw this.createError('Imported modules cannot call entry import aliases', ctx);
-        }
-        const module = this.moduleAliases[alias];
+        // A source sees its own aliases only: a module the module's, the entry its own.
+        const current = this._getCurrentModule();
+        const module = (current ? current.aliases : this.moduleAliases)[alias];
         if (!module) throw this.createError(`Unknown module alias '${alias}'`, ctx);
         return module;
     }

@@ -1,0 +1,9 @@
+PRINT("settings: top level must not run")
+
+function init(currency) do
+    ::currency = currency
+end
+
+function currency() do
+    return ::currency
+end

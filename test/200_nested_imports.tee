@@ -1,0 +1,41 @@
+// spec v0.47.0: an imported module imports other modules itself.
+import shop.settings as settings
+import shop.invoice as invoice
+import shop.text.1 as text
+
+// One module in a run, whoever imports it: invoice reads the currency set here, and sets it for all.
+settings::init("KRW")
+PRINT(invoice::total([1000, 500]))
+invoice::use_currency("EUR")
+PRINT(settings::currency())
+
+// The version is part of the module: invoice uses shop.text.2.
+PRINT(text::label("a"), invoice::label("a"))
+
+// The boundary between two modules copies, as the one between the script and a module does.
+PRINT(invoice::copies([1, 2]))
+
+// A thread reads the globals of every module as they were when the block started.
+multi r do
+    thread a: invoice::total([10])
+    thread b: invoice::in_threads()
+    settings::init("USD")
+end
+PRINT(r.a.value)
+PRINT(r.b.value)
+PRINT(invoice::total([10]))
+
+// So does a module that only another module imports.
+invoice::set_note("before")
+multi r do
+    thread a: invoice::note()
+    invoice::set_note("after")
+end
+PRINT(r.a.value, invoice::note())
+
+// The names invoice gave its modules are its own; `text` is another version here.
+function text_of(name) do
+    return text::label(name)
+end
+PRINT(text_of("b"))
+PRINT(config::currency())    // only invoice has a `config`

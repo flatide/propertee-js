@@ -1,0 +1,10 @@
+total: 1500 KRW
+EUR
+a = a:
+[ [ 1, 2 ], [ 'text', 'invoice' ] ]
+total: 10 EUR
+[ 'EUR', 'total: 3 EUR' ]
+total: 10 USD
+before after
+b =
+Runtime error: Runtime Error at line 41:7: Unknown module alias 'config'

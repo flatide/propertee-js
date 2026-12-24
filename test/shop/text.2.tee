@@ -1,0 +1,16 @@
+function label(name) do
+    return name + ":"
+end
+
+function set_note(text) do
+    ::note = text
+end
+
+function note() do
+    return ::note
+end
+
+function mark(list) do
+    list.1 = "text"
+    return list
+end

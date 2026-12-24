@@ -147,7 +147,7 @@ else
         FAIL=$((FAIL + 1))
     fi
 
-    # Host-API import test: load atomicity, depth-one restriction, source identity, scope isolation.
+    # Host-API import test: load atomicity, imports of modules, circular imports, source identity, scope isolation.
     actual=$(node "$SCRIPT_DIR/run_import_test.js" 2>&1)
     if [ "$actual" = "OK" ]; then
         printf "${GREEN}PASS${NC} import_modules (host API)\n"

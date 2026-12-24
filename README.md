@@ -53,8 +53,10 @@ file::init("/data")
 PRINT(file::read("input.txt"))
 ```
 
-Imported sources expose only root-level functions: top-level test code is skipped, globals are
-private, and nested imports are rejected. The Node CLI resolves modules below the entry directory
+Imported sources expose only root-level functions: top-level test code is skipped and globals are
+private. An imported source can import others; a run has one instance of each module and version,
+shared by every source that imports it, and a circular import is refused before the first statement
+(spec v0.47.0). The Node CLI resolves modules below the entry directory
 by default (`--module-root` overrides it), selecting the greatest numeric `file.N.tee` or falling
 back to `file.tee` only when no numeric version exists. Browser embedders provide a synchronous
 `moduleResolver({moduleId, version})` returning `{moduleId, version, sourceId, source}`.
