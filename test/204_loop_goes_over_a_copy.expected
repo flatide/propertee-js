@@ -1,0 +1,52 @@
+value 1 9
+value 2 9
+value 3 9
+[ { "x": 1 }, { "x": 9 }, { "x": 8 } ]
+index 1 [ 1, 2 ]
+index 2 [ 3, 4 ]
+[ [ 1, 2 ], [ 'changed', 4 ] ]
+member value 1 [ { "m": 1 } ]
+member value 2 [ { "m": 2 } ]
+member a { "n": 1, "deep": [ { "m": 1 } ] }
+member b { "n": 2, "deep": [ { "m": 9 } ] }
+{ "a": { "n": 1, "deep": [ { "m": 1 } ] }, "b": { "n": 7, "deep": [ { "m": 9 } ] } }
+[ 2, 4, 6 ]
+[ { "price": 100, "total": 200 }, { "price": 250, "total": 500 } ]
+copy and current false false
+copy and current false true
+[ { "done": false }, { "done": true } ]
+add 1 4
+add 2 5
+add 3 6
+[ 1, 2, 3, 4, 4, 4 ]
+null { "x": null }
+null null
+[ { "x": { "z": 2 } }, { "y": 1 } ]
+literal 1
+literal 2
+literal one 1
+literal two 9
+{ "n": 10 }
+by a function [ 1 ]
+by a function [ 2 ]
+by a function [ 3 ]
+[ { "cells": [ 1 ] }, { "cells": [ 2 ] }, { "cells": [ 0 ] } ]
+group 1
+group 2
+group after { "items": [ { "n": 1 }, { "n": 0 } ] }
+group 3
+group 4
+group after { "items": [ { "n": 3 }, { "n": 0 } ] }
+[ { "items": [ { "n": 1 }, { "n": 2 } ] }, { "items": [ { "n": 5 }, { "n": 4 } ] } ]
+both 1 1
+both 1 3
+both 2 1
+both 2 24
+[ { "n": 1 }, { "n": 44 } ]
+one 1 1
+one 2 44
+own 1 1
+own 2 44
+three 1 1
+three 2 44
+[ { "n": 1 }, { "n": 'own' } ] [ { "n": 1 }, { "n": 'setup' } ]

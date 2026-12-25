@@ -6978,12 +6978,26 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
         this.hiddenKeywords = new Set();
         this.ignoredFunctions = new Set();
 
+        // Deep-copy helper for value semantics at sharing boundaries
+        this.deepCopy = (value) => {
+            if (value === null || value === undefined || typeof value !== 'object') return value;
+            if (value === TEE_NULL) return value;   // still written `null` (spec v0.41.0)
+            if (Array.isArray(value)) return value.map(item => this.deepCopy(item));
+            const copy = {};
+            for (const key of Object.keys(value)) setMember(copy, key, this.deepCopy(value[key]));
+            // A genuine Result stays genuine across copies (spec v0.10.0 — origin propagation;
+            // Object.keys skips symbol keys, so carry the brand explicitly).
+            if (value[TEE_RESULT] === true) copy[TEE_RESULT] = true;
+            return copy;
+        };
+
         // Reserved `_PROPS`: the full input set exposed as one object, so a script can print, iterate,
         // or pass along ALL inputs at once (PRINT(_PROPS), JSON_FORMAT(_PROPS), KEYS(_PROPS), _PROPS.a ...)
         // while each key also stays directly accessible as a bare variable (a, b, ...). The visitor keeps
-        // its own props view so the caller's object is never mutated, and `_PROPS` holds a (shallow)
-        // snapshot that does not contain itself (so JSON_FORMAT(_PROPS) cannot recurse). A caller-supplied
-        // `_PROPS` key is left as-is.
+        // copies, as the reference runtime does: the script cannot change the host's objects, and what
+        // the host does to them later does not reach the script. `_PROPS` holds copies of its own and
+        // does not contain itself (so JSON_FORMAT(_PROPS) cannot recurse). A caller-supplied `_PROPS`
+        // key is used as it is.
         if (builtInProperties && Object.prototype.hasOwnProperty.call(builtInProperties, '_PROPS')) {
             this.properties = newScope(builtInProperties);
         } else {
@@ -6999,6 +7013,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
         for (const [key, value] of Object.entries(this.properties)) {
             const nonFinite = hostNonFinite(value, key);
             if (nonFinite) throw new Error(`Runtime Error: ${nonFinite}`);
+            this.properties[key] = this.deepCopy(value);
         }
 
         this._argsFromProps = '_ARGS' in this.properties;
@@ -7012,19 +7027,6 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
         this.iterationLimitBehavior = options.iterationLimitBehavior || 'error';
         this.moduleResolver = options.moduleResolver || null;
         this.sourceId = options.sourceId || '<memory>';
-
-        // Deep-copy helper for value semantics at sharing boundaries
-        this.deepCopy = (value) => {
-            if (value === null || value === undefined || typeof value !== 'object') return value;
-            if (value === TEE_NULL) return value;   // still written `null` (spec v0.41.0)
-            if (Array.isArray(value)) return value.map(item => this.deepCopy(item));
-            const copy = {};
-            for (const key of Object.keys(value)) setMember(copy, key, this.deepCopy(value[key]));
-            // A genuine Result stays genuine across copies (spec v0.10.0 — origin propagation;
-            // Object.keys skips symbol keys, so carry the brand explicitly).
-            if (value[TEE_RESULT] === true) copy[TEE_RESULT] = true;
-            return copy;
-        };
 
         // Format a value for display inside collections (strings get single quotes)
         const formatJsonValue = (value) => {
@@ -7484,8 +7486,9 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
             }
         };
 
-        // The array or object these give holds copies of the elements, as in the reference runtime: a
-        // loop over SORT_BY(list, "id") does not see what its body assigns inside an element of list.
+        // The array or object these give holds copies of the elements, as in the reference runtime: in
+        // f(SORT_BY(list, "id"), change()) the first argument does not see what change() assigns
+        // inside an element of list.
         for (const name of ['PUSH', 'POP', 'CONCAT', 'SLICE', 'SORT_BY', 'SORT_BY_DESC', 'REVERSE',
             'VALUES', 'ENTRIES', 'MERGE', 'REMOVE_KEY']) {
             const builtIn = defaultFunctions[name];
@@ -8441,11 +8444,17 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
             if (held) { held.in = holder; held.key = key; }
             return holder[key];
         };
+        // Properties are read-only: the first write into one copies it into a global, which then
+        // takes precedence, as in the reference runtime (only the main thread gets here).
+        const promoted = (name) => {
+            variables[name] = this.deepCopy(this.properties[name]);
+            return variables;
+        };
 
         if (lvalueCtx.constructor.name === 'GlobalVarLValueContext') {
             const varName = lvalueCtx.ID().getText();
             if (varName in variables) return heldIn(variables, varName);
-            if (varName in this.properties) return heldIn(this.properties, varName);
+            if (varName in this.properties) return heldIn(promoted(varName), varName);
             throw new Error(`Runtime Error: Variable '${varName}' is not defined`);
         }
 
@@ -8463,7 +8472,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
             }
 
             if (varName in variables) return heldIn(variables, varName);
-            if (varName in this.properties) return heldIn(this.properties, varName);
+            if (varName in this.properties) return heldIn(promoted(varName), varName);
             throw new Error(`Runtime Error: Variable '${varName}' is not defined`);
         }
 
@@ -8601,12 +8610,14 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
         const variables = this._getVariables();
         const scopeStack = this._getScopeStack();
 
-        // The loop goes over a copy of the collection, as in the reference runtime: an element that
-        // the body assigns to the variable, adds or takes away does not change the loop.
+        // The loop goes over a deep copy taken when it starts (spec v0.48.0), so nothing its body does
+        // to the collection reaches the elements still to come, a change inside one included. Each
+        // element is taken out of the copy for the loop variable: what the body puts into it must not
+        // be kept until the loop ends.
         if (Array.isArray(iterable)) {
-            const elements = iterable.slice();
+            const own = this.deepCopy(iterable);
             try {
-                for (let i = 0; i < elements.length; i++) {
+                for (let i = 0; i < own.length; i++) {
                     if (++iterations > maxIterations) {
                         if (this.iterationLimitBehavior === 'warn') {
                             this.stderr(`Warning: Loop exceeded maximum iterations (${maxIterations}), stopping loop`);
@@ -8618,10 +8629,11 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
 
                     // Set loop variable
                     if (scopeStack.length > 0) {
-                        scopeStack[scopeStack.length - 1][valueVar] = this.deepCopy(elements[i]);
+                        scopeStack[scopeStack.length - 1][valueVar] = own[i];
                     } else {
-                        variables[valueVar] = this.deepCopy(elements[i]);
+                        variables[valueVar] = own[i];
                     }
+                    own[i] = undefined;
 
                     this._stopPoint();   // an iteration starts
                     if (this._debugging()) yield ctx.start.line;
@@ -8638,8 +8650,9 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
                 if (!(e instanceof BreakException)) throw e;
             }
         } else if (typeof iterable === 'object' && iterable !== null) {
+            const own = Object.entries(this.deepCopy(iterable));
             try {
-                for (const value of Object.values(iterable)) {
+                for (let i = 0; i < own.length; i++) {
                     if (++iterations > maxIterations) {
                         if (this.iterationLimitBehavior === 'warn') {
                             this.stderr(`Warning: Loop exceeded maximum iterations (${maxIterations}), stopping loop`);
@@ -8650,10 +8663,11 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
                     }
 
                     if (scopeStack.length > 0) {
-                        scopeStack[scopeStack.length - 1][valueVar] = this.deepCopy(value);
+                        scopeStack[scopeStack.length - 1][valueVar] = own[i][1];
                     } else {
-                        variables[valueVar] = this.deepCopy(value);
+                        variables[valueVar] = own[i][1];
                     }
+                    own[i] = undefined;
 
                     this._stopPoint();   // an iteration starts
                     if (this._debugging()) yield ctx.start.line;
@@ -8688,12 +8702,14 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
         const variables = this._getVariables();
         const scopeStack = this._getScopeStack();
 
-        // The loop goes over a copy of the collection, as in the reference runtime: an element that
-        // the body assigns to the variable, adds or takes away does not change the loop.
+        // The loop goes over a deep copy taken when it starts (spec v0.48.0), so nothing its body does
+        // to the collection reaches the elements still to come, a change inside one included. Each
+        // element is taken out of the copy for the loop variable: what the body puts into it must not
+        // be kept until the loop ends.
         if (Array.isArray(iterable)) {
-            const elements = iterable.slice();
+            const own = this.deepCopy(iterable);
             try {
-                for (let i = 0; i < elements.length; i++) {
+                for (let i = 0; i < own.length; i++) {
                     if (++iterations > maxIterations) {
                         if (this.iterationLimitBehavior === 'warn') {
                             this.stderr(`Warning: Loop exceeded maximum iterations (${maxIterations}), stopping loop`);
@@ -8705,11 +8721,12 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
 
                     if (scopeStack.length > 0) {
                         scopeStack[scopeStack.length - 1][keyVar] = i + 1;
-                        scopeStack[scopeStack.length - 1][valueVar] = this.deepCopy(elements[i]);
+                        scopeStack[scopeStack.length - 1][valueVar] = own[i];
                     } else {
                         variables[keyVar] = i + 1;
-                        variables[valueVar] = this.deepCopy(elements[i]);
+                        variables[valueVar] = own[i];
                     }
+                    own[i] = undefined;
 
                     this._stopPoint();   // an iteration starts
                     if (this._debugging()) yield ctx.start.line;
@@ -8726,8 +8743,9 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
                 if (!(e instanceof BreakException)) throw e;
             }
         } else if (typeof iterable === 'object' && iterable !== null) {
+            const own = Object.entries(this.deepCopy(iterable));
             try {
-                for (const [key, value] of Object.entries(iterable)) {
+                for (let i = 0; i < own.length; i++) {
                     if (++iterations > maxIterations) {
                         if (this.iterationLimitBehavior === 'warn') {
                             this.stderr(`Warning: Loop exceeded maximum iterations (${maxIterations}), stopping loop`);
@@ -8738,12 +8756,13 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
                     }
 
                     if (scopeStack.length > 0) {
-                        scopeStack[scopeStack.length - 1][keyVar] = key;
-                        scopeStack[scopeStack.length - 1][valueVar] = this.deepCopy(value);
+                        scopeStack[scopeStack.length - 1][keyVar] = own[i][0];
+                        scopeStack[scopeStack.length - 1][valueVar] = own[i][1];
                     } else {
-                        variables[keyVar] = key;
-                        variables[valueVar] = this.deepCopy(value);
+                        variables[keyVar] = own[i][0];
+                        variables[valueVar] = own[i][1];
                     }
+                    own[i] = undefined;
 
                     this._stopPoint();   // an iteration starts
                     if (this._debugging()) yield ctx.start.line;

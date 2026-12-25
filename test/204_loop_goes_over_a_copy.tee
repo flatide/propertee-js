@@ -1,0 +1,135 @@
+// A loop goes over a copy of the collection taken when it starts (spec v0.48.0). What the body
+// changes inside an element still to come is in the variable, not in the loop.
+
+a = [{"x": 1}, {"x": 2}, {"x": 3}]
+loop v in a do
+    a.2.x = 9
+    a.3 = {"x": 8}
+    PRINT("value", v.x, a.2.x)
+end
+PRINT(a)
+
+a = [[1, 2], [3, 4]]
+loop i, v in a do
+    a.2.1 = "changed"
+    PRINT("index", i, v)
+end
+PRINT(a)
+
+o = {"a": {"n": 1, "deep": [{"m": 1}]}, "b": {"n": 2, "deep": [{"m": 2}]}}
+loop v in o do
+    o.b.deep.1.m = 9
+    PRINT("member value", v.n, v.deep)
+end
+loop k, v in o do
+    o.b.n = 7
+    PRINT("member", k, v)
+end
+PRINT(o)
+
+// The usual ways to change the elements one by one
+a = [1, 2, 3]
+loop i, v in a do
+    a.$i = v * 2
+end
+PRINT(a)
+orders = [{"price": 100}, {"price": 250}]
+loop i, order in orders do
+    orders.$i.total = order.price * 2
+end
+PRINT(orders)
+
+// The loop variable is a copy too, and the current value of an element is read from the array
+a = [{"done": false}, {"done": false}]
+loop i, v in a do
+    PRINT("copy and current", v.done, a.$i.done)
+    v.done = "only here"
+    a.2.done = true
+end
+PRINT(a)
+
+// Adding to the array does not make the loop longer
+a = [1, 2, 3]
+loop v in a do
+    a = PUSH(a, 4)
+    PRINT("add", v, LEN(a))
+end
+PRINT(a)
+
+// A member that is null, and one written in the loop
+a = [{"x": null}, null]
+loop i, v in a do
+    a.2.y = 1
+    a.1.x.z = i
+    PRINT("null", v)
+end
+PRINT(a)
+
+// Variables as the elements of a literal
+one = {"n": 1}
+two = {"n": 2}
+loop v in [one, two] do
+    two.n = 9
+    PRINT("literal", v.n)
+end
+loop k, v in {"one": one, "two": two} do
+    two.n = 10
+    PRINT("literal", k, v.n)
+end
+PRINT(two)
+
+// A function changes the inside of the global that the loop goes over, at any depth of calls
+function change(n) do
+    ::rows.3.cells.1 = n
+    if n > 0 then change(n - 1) end
+end
+rows = [{"cells": [1]}, {"cells": [2]}, {"cells": [3]}]
+loop row in rows do
+    change(2)
+    PRINT("by a function", row.cells)
+end
+PRINT(rows)
+
+// The array of the outer loop's variable, and the same array in both loops
+groups = [{"items": [{"n": 1}, {"n": 2}]}, {"items": [{"n": 3}, {"n": 4}]}]
+loop group in groups do
+    loop item in group.items do
+        group.items.2.n = 0
+        groups.2.items.1.n = 5
+        PRINT("group", item.n)
+    end
+    PRINT("group after", group)
+end
+PRINT(groups)
+a = [{"n": 1}, {"n": 2}]
+loop v in a do
+    a.2.n = a.2.n + 1
+    loop w in a do
+        a.2.n = a.2.n + 10
+        PRINT("both", v.n, w.n)
+    end
+end
+PRINT(a)
+
+// A thread goes over its own copy of the global while the setup changes the global
+function read(name) do
+    loop i, v in ::a do
+        SLEEP(1)
+        PRINT(name, i, v.n)
+    end
+end
+function change_own(list) do
+    loop i, v in list do
+        list.2.n = "own"
+        SLEEP(1)
+        PRINT("own", i, v.n)
+    end
+    return list
+end
+multi r limit 1 do
+    thread one: read("one")
+    thread two: change_own(::a)
+    thread three: read("three")
+    ::a.2.n = "setup"
+end
+PRINT(r.two.value, a)

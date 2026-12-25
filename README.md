@@ -174,6 +174,10 @@ const result = await scheduler.run(mainGenerator);
 </script>
 ```
 
+The script works on copies of the properties, made in the `ProperTeeCustomVisitor` constructor: after
+this run `properties.user.score` is still 100, and what the page does to `properties` later does not
+reach the script. What the script has to tell the page is what it returns (`visitor.scriptResult()`).
+
 Full example: [scratch.html](https://github.com/flatide/propertee-js/blob/main/docs/dist/scratch.html)
 
 ## Restricting Language Features
