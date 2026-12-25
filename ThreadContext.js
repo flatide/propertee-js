@@ -31,6 +31,8 @@ class ThreadContext {
         this.name = name;
         this.generator = generator;
         this.state = ThreadState.READY;
+        this.turn = 0;   // its place in the round-robin, given when it starts (Scheduler)
+        this.atLine = false;   // it waits at a line yielded for the debugger, not at a stop point
 
         // Scope stack - thread-private local variables
         this.scopeStack = [];
@@ -72,13 +74,8 @@ class ThreadContext {
         // Child thread tracking
         this.waitingForChildren = null;  // Set of child thread IDs when WAITING
 
-        // Async external function state
-        this.asyncResultCache = {};
-        this.asyncResolved = false;
-        this.asyncResolvedValue = null;
-        this.asyncCacheKey = null;
-        this.asyncTimeoutMs = 0;
-        this.asyncSubmitTime = 0;
+        // The asynchronous host call this thread waits for while BLOCKED
+        this.asyncCall = null;
 
         // Monitor-only worker projection. One slot is reused for sequential SHELL calls; no
         // per-command history is retained by the language runtime.
@@ -112,7 +109,7 @@ class ThreadContext {
 
     // --- Scope management ---
 
-    pushScope(scope = {}) {
+    pushScope(scope = Object.create(null)) {
         this.scopeStack.push(scope);
     }
 
@@ -173,16 +170,9 @@ class ThreadContext {
         this.sleepUntil = until;
     }
 
-    markBlocked() {
+    markBlocked(call) {
         this.state = ThreadState.BLOCKED;
-    }
-
-    clearAsyncState() {
-        this.asyncResolved = false;
-        this.asyncResolvedValue = null;
-        this.asyncCacheKey = null;
-        this.asyncTimeoutMs = 0;
-        this.asyncSubmitTime = 0;
+        this.asyncCall = call;
     }
 
     markWaiting(childIds) {

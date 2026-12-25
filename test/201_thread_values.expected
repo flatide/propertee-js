@@ -1,0 +1,11 @@
+a: [ 99, 2, 3 ]
+b: [ 1, 2, 3 ]
+global: [ 1, 2, 3 ]
+c 1: { "x": 1, "tags": [ 'changed' ] }
+c 2: { "x": 1, "tags": [ 'a' ] }
+point: { "x": 1, "tags": [ 'a' ] }
+keys: [ 'a', 'b', 'c' ] a: [ 99, 2, 3 ]
+s1: stopped [ 99, 2, 3 ]
+s2: stopped [ 1, 2, 3 ]
+q: true changed true no
+nested: [ 99, 2, 3 ] [ 1, 2, 3 ]

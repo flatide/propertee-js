@@ -1,0 +1,50 @@
+value 1
+value 2
+value 3
+[ 0, 2, 9 ]
+index 1 x
+index 2 y
+[ 'x', 'changed' ]
+member value 1
+member value 2
+member value 3
+{ "a": 1, "b": 7, "c": 3 }
+member a 1
+member b 2
+{ "a": 1, "b": 7, "a new": 1, "b new": 2 }
+in a member 1
+in a member 2
+in a member x 1
+in a member y 2
+{ "list": [ 1, 'changed' ], "map": { "x": 1, "y": 'changed' } }
+whole 1
+whole 2
+[ 1, 2, 1, 2 ]
+whole a 1
+whole b 2
+{ "a": 1 }
+by a function 1
+by a function 2
+[ 1, 'changed' ]
+inner 1 1
+inner 1 5
+inner 2 1
+inner 2 5
+[ 1, 6 ]
+sorted 1 new
+sorted 2 new
+[ { "id": 2, "state": 'done' }, { "id": 1, "state": 'new' } ]
+PUSH [ { "n": 0 }, { "n": 0 }, { "n": 0 } ] 1
+POP [ { "n": 0 }, { "n": 1 } ] 2
+CONCAT [ { "n": 0 }, { "n": 2 }, { "n": 0 }, { "n": 2 } ] 3
+SLICE [ { "n": 3 } ] 4
+SORT_BY [ { "n": 0 }, { "n": 4 } ] 5
+SORT_BY_DESC [ { "n": 5 }, { "n": 0 } ] 6
+REVERSE [ { "n": 6 }, { "n": 0 } ] 7
+VALUES [ { "n": 0 }, { "n": 7 } ] 8
+ENTRIES [ { "key": 'x', "value": { "n": 0 } }, { "key": 'y', "value": { "n": 8 } } ] 9
+MERGE { "x": { "n": 0 }, "y": { "n": 9 }, "z": 1 } 10
+REMOVE_KEY { "y": { "n": 10 } } 11
+in a thread 1
+in a thread 2
+[ 1, 'changed' ]

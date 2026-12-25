@@ -38,6 +38,23 @@ function hasOwnKey(obj, key) {
     return Object.prototype.hasOwnProperty.call(obj, key);
 }
 
+// obj[key] = value for a key a script or its data chose. On a JS object a plain write to
+// "__proto__" makes no member: it sets what the object inherits from.
+function setMember(obj, key, value) {
+    if (key === '__proto__') {
+        Object.defineProperty(obj, key, { value, writable: true, enumerable: true, configurable: true });
+    } else {
+        obj[key] = value;
+    }
+}
+
+// Variables by name: a script's globals, a function's locals, the properties. The object inherits
+// nothing, so `name in scope` finds only what was put there, and any name can be a variable —
+// `toString` and `__proto__`, which leads to the object every other one inherits from, included.
+function newScope(entries) {
+    return Object.assign(Object.create(null), entries);
+}
+
 class ModuleErrorListener extends antlr4.error.ErrorListener {
     constructor(errors) {
         super();
@@ -568,7 +585,7 @@ function parseJson(text, fn) {
             if (Array.isArray(v)) return v.map(convert);
             if (typeof v === 'object') {
                 const result = {};
-                for (const [k, val] of Object.entries(v)) result[k] = convert(val);
+                for (const [k, val] of Object.entries(v)) setMember(result, k, convert(val));
                 return result;
             }
             return v;
@@ -614,7 +631,7 @@ function matchObject(match) {
     const value = (v) => (v === undefined ? {} : v);
     const named = {};
     // match.groups has no prototype; its keys are the group names in pattern order.
-    if (match.groups) for (const name of Object.keys(match.groups)) named[name] = value(match.groups[name]);
+    if (match.groups) for (const name of Object.keys(match.groups)) setMember(named, name, value(match.groups[name]));
     return { match: match[0], position: match.index + 1, groups: match.slice(1).map(value), named };
 }
 
@@ -662,7 +679,7 @@ function editDistance(a, b) {
 export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
     constructor(builtInProperties = {}, builtInFunctions = {}, ioStreams = {}, options = {}) {
         super();
-        this.variables = {};
+        this.variables = newScope();
         this.userDefinedFunctions = Object.create(null);
         this.moduleAliases = Object.create(null);
         this.modulesByIdentity = Object.create(null);
@@ -674,6 +691,7 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
         // Threading context flags (used by main thread when no scheduler)
         this.inMultiContext = false;
         this.multiResultVars = new Map();
+        this._hostFunctions = new Set();   // the names registerExternal(Async) gave
         this.inMonitorContext = false;
         this.inThreadContext = false;
         this.currentFunctionContext = null;
@@ -699,10 +717,10 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
         // snapshot that does not contain itself (so JSON_FORMAT(_PROPS) cannot recurse). A caller-supplied
         // `_PROPS` key is left as-is.
         if (builtInProperties && Object.prototype.hasOwnProperty.call(builtInProperties, '_PROPS')) {
-            this.properties = builtInProperties;
+            this.properties = newScope(builtInProperties);
         } else {
             const incoming = builtInProperties || {};
-            this.properties = { ...incoming, _PROPS: { ...incoming } };
+            this.properties = newScope({ ...incoming, _PROPS: { ...incoming } });
         }
 
         // Reserved `_ARGS` (spec v0.20.0): the positional invocation arguments as a string array.
@@ -715,10 +733,8 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
             if (nonFinite) throw new Error(`Runtime Error: ${nonFinite}`);
         }
 
-        this._argsFromProps = Object.prototype.hasOwnProperty.call(this.properties, '_ARGS');
-        if (!this._argsFromProps) {
-            this.properties = { ...this.properties, _ARGS: [] };
-        }
+        this._argsFromProps = '_ARGS' in this.properties;
+        if (!this._argsFromProps) this.properties._ARGS = [];
 
         this.stdin = ioStreams.stdin || null;
         this.stdout = ioStreams.stdout || ((...args) => console.log(...args));
@@ -735,7 +751,7 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
             if (value === TEE_NULL) return value;   // still written `null` (spec v0.41.0)
             if (Array.isArray(value)) return value.map(item => this.deepCopy(item));
             const copy = {};
-            for (const key of Object.keys(value)) copy[key] = this.deepCopy(value[key]);
+            for (const key of Object.keys(value)) setMember(copy, key, this.deepCopy(value[key]));
             // A genuine Result stays genuine across copies (spec v0.10.0 — origin propagation;
             // Object.keys skips symbol keys, so carry the brand explicitly).
             if (value[TEE_RESULT] === true) copy[TEE_RESULT] = true;
@@ -1200,6 +1216,14 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
             }
         };
 
+        // The array or object these give holds copies of the elements, as in the reference runtime: a
+        // loop over SORT_BY(list, "id") does not see what its body assigns inside an element of list.
+        for (const name of ['PUSH', 'POP', 'CONCAT', 'SLICE', 'SORT_BY', 'SORT_BY_DESC', 'REVERSE',
+            'VALUES', 'ENTRIES', 'MERGE', 'REMOVE_KEY']) {
+            const builtIn = defaultFunctions[name];
+            defaultFunctions[name] = (...args) => this.deepCopy(builtIn(...args));
+        }
+
         this.functions = { ...defaultFunctions, ...builtInFunctions };
 
         // The stubs below throw: an external's throw is its error Result (spec v0.37.0).
@@ -1298,15 +1322,18 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
     // {ok: false, value: "error message"}.
     // The call gives a Result, as in the reference runtime (spec v0.37.0): what the host returns
     // is the value of an ok Result, a Result included, and what it throws an error Result. The
-    // value is copied, so a host that keeps it cannot change the script's.
+    // arguments and the value are copied: what the host does with them, at once or later, does not
+    // change the script's.
     registerExternal(name, func) {
         requireReplaceableName(name);   // host-API error for PRINT/PRINTF/SLEEP/FAIL/UNWRAP (spec v0.13.0)
+        this._hostFunctions.add(name);
         this.functions[name] = (...args) => {
+            const safeCopyArgs = args.map(a => this.deepCopy(a));
             const shellThread = name === 'SHELL' ? this.activeThread : null;
             if (shellThread) this._startShellObservation(shellThread);
             let result;
             try {
-                result = externalResult(name, this.deepCopy(func(...args)));   // no Infinity or NaN (spec v0.36.0)
+                result = externalResult(name, this.deepCopy(func(...safeCopyArgs)));   // no Infinity or NaN (spec v0.36.0)
             } catch (e) {
                 result = makeResult('error', false, e.message);
             }
@@ -1320,6 +1347,7 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
     // The function can be synchronous or return a Promise for truly async operations.
     registerExternalAsync(name, func, timeoutMs = 0) {
         requireReplaceableName(name);   // host-API error for PRINT/PRINTF/SLEEP/FAIL/UNWRAP (spec v0.13.0)
+        this._hostFunctions.add(name);
         const self = this;
         this.functions[name] = (...args) => {
             if (!self.activeThread) {
@@ -1330,33 +1358,11 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
                 throw new Error("Runtime Error: Async function '" + name + "' cannot be called in monitor blocks");
             }
 
-            // Build cache key
-            const formatJsonValue = (value) => {
-                if (value === null || value === undefined || value === TEE_NULL) return 'null';
-                if (typeof value === 'string') return "'" + value + "'";
-                if (typeof value === 'boolean') return String(value);
-                if (typeof value === 'number') return String(value);
-                if (Array.isArray(value)) return '[ ' + value.map(v => formatJsonValue(v)).join(', ') + ' ]';
-                if (typeof value === 'object') {
-                    const keys = Object.keys(value);
-                    return '{ ' + keys.map(k => '"' + k + '": ' + formatJsonValue(value[k])).join(', ') + ' }';
-                }
-                return String(value);
-            };
-            const cacheKey = name + "|" + formatJsonValue(args);
-
-            // Check cache first (result from completed async operation)
-            if (cacheKey in thread.asyncResultCache) {
-                const cached = thread.asyncResultCache[cacheKey];
-                if (name === 'SHELL') self._completeShellObservation(thread, cached);
-                return cached;
-            }
-
             if (name === 'SHELL') self._startShellObservation(thread);
 
             // Deep-copy args for safety
             const safeCopyArgs = args.map(a => self.deepCopy(a));
-            const currentCacheKey = cacheKey;
+            const call = new AsyncCall(name, timeoutMs);
 
             // Execute function asynchronously via setTimeout to yield to event loop.
             // Supports both sync functions and functions that return Promises.
@@ -1378,22 +1384,13 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
                 }, 0);
             });
 
-            // When promise resolves, store result on thread (only if still waiting for same key)
+            // An answer after the call timed out is dropped
             promise.then((result) => {
-                if (thread.asyncCacheKey === currentCacheKey) {
-                    thread.asyncResolved = true;
-                    thread.asyncResolvedValue = result;
-                    if (name === 'SHELL') self._completeShellObservation(thread, result);
-                }
+                if (call.result !== null) return;
+                call.result = result;
+                if (name === 'SHELL') self._completeShellObservation(thread, result);
             });
-
-            // Store async state on thread
-            thread.asyncCacheKey = cacheKey;
-            thread.asyncTimeoutMs = timeoutMs;
-            thread.asyncSubmitTime = Date.now();
-
-            // Throw to unwind expression evaluation
-            throw new AsyncPendingError();
+            return call;   // _builtinCall waits for its result
         };
     }
 
@@ -1728,7 +1725,7 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
     }
 
     _liveModuleGlobals() {
-        const out = {};
+        const out = Object.create(null);
         for (const [identity, module] of Object.entries(this.modulesByIdentity)) {
             out[identity] = module.variables;
         }
@@ -1773,6 +1770,28 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
 
     // --- Root and Block (statement-level, yield at boundaries) ---
 
+    // A statement ends with a bare `yield`: the boundary where the thread's turn ends and the next
+    // one runs, as in the reference runtime. A yielded line — before a statement and before a loop's
+    // iteration — is for the debugger only, and the thread keeps its turn (Scheduler.run).
+    _debugging() {
+        return this._scheduler?._debugMode === true;
+    }
+
+    // Whether the line of a statement is yielded: not that of a `debug` statement, which makes a
+    // stop of its own (visitDebugStmt). So a statement stops the debugger once.
+    _yieldsLine(statement) {
+        return this._debugging() && !(statement instanceof ProperTeeParser.FlowStmtContext
+            && statement.flowControl() instanceof ProperTeeParser.DebugStmtContext);
+    }
+
+    // A place, besides a statement's end, where a thread ends that was asked to stop (spec v0.39.0),
+    // as one that stops itself inside an expression: the start of a loop's iteration, a SLEEP or a
+    // call of a host function, and the end of the thread's function.
+    _stopPoint() {
+        const stop = this._scheduler?.takeStop(this.activeThread);
+        if (stop) throw stop;
+    }
+
     *visitRoot(ctx) {
         this.hasExplicitReturn = false;   // per run: REPL snippets reuse one visitor
         this.returnValue = {};
@@ -1786,15 +1805,11 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
         try {
             while (i < statements.length) {
                 try {
-                    yield statements[i].start.line;
+                    if (this._yieldsLine(statements[i])) yield statements[i].start.line;
                     result = yield* this.visit(statements[i]);
-                    if (this.activeThread) this.activeThread.asyncResultCache = {};
+                    yield;
                     i++;
                 } catch (inner) {
-                    if (inner instanceof AsyncPendingError) {
-                        yield { __schedulerCommand: true, type: 'AWAIT_ASYNC' };
-                        continue; // retry same statement
-                    }
                     throw this._positioned(inner, statements[i]);
                 }
             }
@@ -1972,7 +1987,7 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
     _loadModule({ identity, moduleId, version, sourceId, text }, load) {
         const root = this._parseModule(text, sourceId, identity);
         this._rejectModuleIfBlocked(root, sourceId);
-        const module = { identity, moduleId, version, sourceId, variables: {},
+        const module = { identity, moduleId, version, sourceId, variables: newScope(),
             functions: Object.create(null), aliases: null };
         for (const statement of root.statement()) {
             if (statement instanceof ProperTeeParser.FuncDefStmtContext) {
@@ -2033,15 +2048,11 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
 
         while (i < statements.length) {
             try {
-                yield statements[i].start.line;
+                if (this._yieldsLine(statements[i])) yield statements[i].start.line;
                 result = yield* this.visit(statements[i]);
-                if (this.activeThread) this.activeThread.asyncResultCache = {};
+                yield;
                 i++;
             } catch (inner) {
-                if (inner instanceof AsyncPendingError) {
-                    yield { __schedulerCommand: true, type: 'AWAIT_ASYNC' };
-                    continue;
-                }
                 throw this._positioned(inner, statements[i]);
             }
         }
@@ -2145,7 +2156,7 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
                 }
                 targetObj[idx] = this.deepCopy(value);
             } else {
-                targetObj[this._objectKey(key)] = this.deepCopy(value);
+                setMember(targetObj, this._objectKey(key), this.deepCopy(value));
             }
             return value;
         }
@@ -2291,7 +2302,8 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
                     }
                 }
 
-                yield ctx.start.line; // Loop iteration boundary (before execution)
+                this._stopPoint();   // an iteration starts
+                if (this._debugging()) yield ctx.start.line;
 
                 try {
                     result = yield* this.visitBlock(ctx.block());
@@ -2321,9 +2333,12 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
         const variables = this._getVariables();
         const scopeStack = this._getScopeStack();
 
+        // The loop goes over a copy of the collection, as in the reference runtime: an element that
+        // the body assigns to the variable, adds or takes away does not change the loop.
         if (Array.isArray(iterable)) {
+            const elements = iterable.slice();
             try {
-                for (let i = 0; i < iterable.length; i++) {
+                for (let i = 0; i < elements.length; i++) {
                     if (++iterations > maxIterations) {
                         if (this.iterationLimitBehavior === 'warn') {
                             this.stderr(`Warning: Loop exceeded maximum iterations (${maxIterations}), stopping loop`);
@@ -2335,12 +2350,13 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
 
                     // Set loop variable
                     if (scopeStack.length > 0) {
-                        scopeStack[scopeStack.length - 1][valueVar] = this.deepCopy(iterable[i]);
+                        scopeStack[scopeStack.length - 1][valueVar] = this.deepCopy(elements[i]);
                     } else {
-                        variables[valueVar] = this.deepCopy(iterable[i]);
+                        variables[valueVar] = this.deepCopy(elements[i]);
                     }
 
-                    yield ctx.start.line; // Loop iteration boundary (before execution)
+                    this._stopPoint();   // an iteration starts
+                    if (this._debugging()) yield ctx.start.line;
 
                     try {
                         result = yield* this.visitBlock(ctx.block());
@@ -2355,32 +2371,31 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
             }
         } else if (typeof iterable === 'object' && iterable !== null) {
             try {
-                for (const key in iterable) {
-                    if (hasOwnKey(iterable, key)) {
-                        if (++iterations > maxIterations) {
-                            if (this.iterationLimitBehavior === 'warn') {
-                                this.stderr(`Warning: Loop exceeded maximum iterations (${maxIterations}), stopping loop`);
-                                break;
-                            } else {
-                                throw this.createError(`Loop exceeded maximum iterations (${maxIterations}). Use 'loop ... infinite do' if you need unlimited iterations.`, ctx);
-                            }
-                        }
-
-                        if (scopeStack.length > 0) {
-                            scopeStack[scopeStack.length - 1][valueVar] = this.deepCopy(iterable[key]);
+                for (const value of Object.values(iterable)) {
+                    if (++iterations > maxIterations) {
+                        if (this.iterationLimitBehavior === 'warn') {
+                            this.stderr(`Warning: Loop exceeded maximum iterations (${maxIterations}), stopping loop`);
+                            break;
                         } else {
-                            variables[valueVar] = this.deepCopy(iterable[key]);
+                            throw this.createError(`Loop exceeded maximum iterations (${maxIterations}). Use 'loop ... infinite do' if you need unlimited iterations.`, ctx);
                         }
+                    }
 
-                        yield ctx.start.line; // Loop iteration boundary (before execution)
+                    if (scopeStack.length > 0) {
+                        scopeStack[scopeStack.length - 1][valueVar] = this.deepCopy(value);
+                    } else {
+                        variables[valueVar] = this.deepCopy(value);
+                    }
 
-                        try {
-                            result = yield* this.visitBlock(ctx.block());
-                        } catch (e) {
-                            if (e instanceof BreakException) break;
-                            else if (e instanceof ContinueException) { /* continue */ }
-                            else throw e;
-                        }
+                    this._stopPoint();   // an iteration starts
+                    if (this._debugging()) yield ctx.start.line;
+
+                    try {
+                        result = yield* this.visitBlock(ctx.block());
+                    } catch (e) {
+                        if (e instanceof BreakException) break;
+                        else if (e instanceof ContinueException) { /* continue */ }
+                        else throw e;
                     }
                 }
             } catch (e) {
@@ -2405,9 +2420,12 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
         const variables = this._getVariables();
         const scopeStack = this._getScopeStack();
 
+        // The loop goes over a copy of the collection, as in the reference runtime: an element that
+        // the body assigns to the variable, adds or takes away does not change the loop.
         if (Array.isArray(iterable)) {
+            const elements = iterable.slice();
             try {
-                for (let i = 0; i < iterable.length; i++) {
+                for (let i = 0; i < elements.length; i++) {
                     if (++iterations > maxIterations) {
                         if (this.iterationLimitBehavior === 'warn') {
                             this.stderr(`Warning: Loop exceeded maximum iterations (${maxIterations}), stopping loop`);
@@ -2419,13 +2437,14 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
 
                     if (scopeStack.length > 0) {
                         scopeStack[scopeStack.length - 1][keyVar] = i + 1;
-                        scopeStack[scopeStack.length - 1][valueVar] = this.deepCopy(iterable[i]);
+                        scopeStack[scopeStack.length - 1][valueVar] = this.deepCopy(elements[i]);
                     } else {
                         variables[keyVar] = i + 1;
-                        variables[valueVar] = this.deepCopy(iterable[i]);
+                        variables[valueVar] = this.deepCopy(elements[i]);
                     }
 
-                    yield ctx.start.line; // Loop iteration boundary (before execution)
+                    this._stopPoint();   // an iteration starts
+                    if (this._debugging()) yield ctx.start.line;
 
                     try {
                         result = yield* this.visitBlock(ctx.block());
@@ -2440,34 +2459,33 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
             }
         } else if (typeof iterable === 'object' && iterable !== null) {
             try {
-                for (const key in iterable) {
-                    if (hasOwnKey(iterable, key)) {
-                        if (++iterations > maxIterations) {
-                            if (this.iterationLimitBehavior === 'warn') {
-                                this.stderr(`Warning: Loop exceeded maximum iterations (${maxIterations}), stopping loop`);
-                                break;
-                            } else {
-                                throw this.createError(`Loop exceeded maximum iterations (${maxIterations}). Use 'loop ... infinite do' if you need unlimited iterations.`, ctx);
-                            }
-                        }
-
-                        if (scopeStack.length > 0) {
-                            scopeStack[scopeStack.length - 1][keyVar] = key;
-                            scopeStack[scopeStack.length - 1][valueVar] = this.deepCopy(iterable[key]);
+                for (const [key, value] of Object.entries(iterable)) {
+                    if (++iterations > maxIterations) {
+                        if (this.iterationLimitBehavior === 'warn') {
+                            this.stderr(`Warning: Loop exceeded maximum iterations (${maxIterations}), stopping loop`);
+                            break;
                         } else {
-                            variables[keyVar] = key;
-                            variables[valueVar] = this.deepCopy(iterable[key]);
+                            throw this.createError(`Loop exceeded maximum iterations (${maxIterations}). Use 'loop ... infinite do' if you need unlimited iterations.`, ctx);
                         }
+                    }
 
-                        yield ctx.start.line; // Loop iteration boundary (before execution)
+                    if (scopeStack.length > 0) {
+                        scopeStack[scopeStack.length - 1][keyVar] = key;
+                        scopeStack[scopeStack.length - 1][valueVar] = this.deepCopy(value);
+                    } else {
+                        variables[keyVar] = key;
+                        variables[valueVar] = this.deepCopy(value);
+                    }
 
-                        try {
-                            result = yield* this.visitBlock(ctx.block());
-                        } catch (e) {
-                            if (e instanceof BreakException) break;
-                            else if (e instanceof ContinueException) { /* continue */ }
-                            else throw e;
-                        }
+                    this._stopPoint();   // an iteration starts
+                    if (this._debugging()) yield ctx.start.line;
+
+                    try {
+                        result = yield* this.visitBlock(ctx.block());
+                    } catch (e) {
+                        if (e instanceof BreakException) break;
+                        else if (e instanceof ContinueException) { /* continue */ }
+                        else throw e;
                     }
                 }
             } catch (e) {
@@ -2501,7 +2519,7 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
 
     *visitDebugStmt(ctx) {
         this._checkKeywordAllowed('debug', ctx);
-        yield { __debugBreak: true, line: ctx.start.line };
+        if (this._debugging()) yield { __debugBreak: true, line: ctx.start.line };
     }
 
     // --- Function Definition ---
@@ -2915,7 +2933,7 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
         for (const entryCtx of ctx.objectEntry()) {
             const key = this.resolveObjectKey(entryCtx.objectKey());
             const value = yield* this.visit(entryCtx.expression());
-            obj[key] = value;
+            setMember(obj, key, value);
         }
         return obj;
     }
@@ -3351,20 +3369,34 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
             if (args[0] < 0) throw this.createError('SLEEP() duration cannot be negative', ctx);
         }
 
+        // A thread that stopped itself earlier in the statement does not wait, nor is the host asked
+        if (funcName === 'SLEEP' || this._hostFunctions.has(funcName)) this._stopPoint();
+
         if (hasOwnKey(this.functions, funcName)) {
             let result;
             try {
                 result = this.functions[funcName](...args);
             } catch (e) {
-                if (e instanceof AsyncPendingError) throw e;
                 throw this._atCall(e, ctx);
             }
 
-            // SLEEP returns a scheduler command
-            if (result && result.__schedulerCommand) {
+            // An asynchronous host function: the thread waits here, in the middle of its statement,
+            // and goes on with the result. Nothing the statement did before the call runs again.
+            if (result instanceof AsyncCall) {
+                yield { __schedulerCommand: true, type: 'AWAIT_ASYNC', call: result };
+                return result.result;
+            }
+
+            // SLEEP returns a scheduler command (a script's object may have a member of that name)
+            if (funcName === 'SLEEP') {
                 yield result; // Yield the command to the scheduler
                 return {};
             }
+
+            // The call of a host function ends the thread's turn, also when the answer is there at
+            // once, as in the reference runtime: a loop that asks the host again and again lets the
+            // other threads and the monitor run.
+            if (this._hostFunctions.has(funcName)) yield;
 
             return result;
         }
@@ -3376,18 +3408,10 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
     // would, waiting for an asynchronous one, so what fails in it — an unknown name too — is the
     // worker's error, as in the reference runtime.
     *_builtinThread(spawn) {
-        for (;;) {
-            try {
-                const result = yield* this._builtinCall(spawn.funcName, spawn.args, spawn.ctx);
-                // The function's end is a stop point: `thread a: STOP_THREAD("a", "self")` ends stopped.
-                const stop = this._scheduler?.takeStop(this.activeThread);
-                if (stop) throw stop;
-                return result;
-            } catch (e) {
-                if (!(e instanceof AsyncPendingError)) throw e;
-                yield { __schedulerCommand: true, type: 'AWAIT_ASYNC' };
-            }
-        }
+        const result = yield* this._builtinCall(spawn.funcName, spawn.args, spawn.ctx);
+        // The function's end is a stop point: `thread a: STOP_THREAD("a", "self")` ends stopped.
+        this._stopPoint();
+        return result;
     }
 
     // STOP_THREAD / KILL_THREAD (spec v0.39.0, v0.40.0): end threads of the block the caller belongs
@@ -3472,7 +3496,7 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
         const scopeStack = this._getScopeStack();
 
         // Create local scope with parameters
-        const localScope = {};
+        const localScope = newScope();
         for (let i = 0; i < params.length; i++) {
             localScope[params[i]] = i < args.length ? this.deepCopy(args[i]) : {};
         }
@@ -3491,15 +3515,11 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
                 let si = 0;
                 while (si < stmts.length) {
                     try {
-                        yield stmts[si].start.line;
+                        if (this._yieldsLine(stmts[si])) yield stmts[si].start.line;
                         yield* this.visit(stmts[si]);
-                        if (this.activeThread) this.activeThread.asyncResultCache = {};
+                        yield;
                         si++;
                     } catch (inner) {
-                        if (inner instanceof AsyncPendingError) {
-                            yield { __schedulerCommand: true, type: 'AWAIT_ASYNC' };
-                            continue;
-                        }
                         throw this._positioned(inner, stmts[si]);
                     }
                 }
@@ -3566,14 +3586,11 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
 
         // Deep-copy snapshot of globals for thread purity
         const rootVariables = this.activeThread?.rootGlobalSnapshot || this.variables;
-        const globalSnapshot = {};
-        for (const key of Object.keys(rootVariables)) {
-            globalSnapshot[key] = this.deepCopy(rootVariables[key]);
-        }
+        const globalSnapshot = newScope(this.deepCopy(rootVariables));
         const sourceModuleViews = this.activeThread?.moduleSnapshots || this._liveModuleGlobals();
-        const moduleSnapshots = {};
+        const moduleSnapshots = Object.create(null);
         for (const [identity, moduleGlobals] of Object.entries(sourceModuleViews)) {
-            moduleSnapshots[identity] = this.deepCopy(moduleGlobals);
+            moduleSnapshots[identity] = newScope(this.deepCopy(moduleGlobals));
         }
 
         // Setup phase: execute the block body, collecting SPAWN specs into this block's own
@@ -3582,7 +3599,7 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
         const spawns = [];
         const setups = this._getSetupSpawns();
         setups.push(spawns);
-        scopeStack.push({});
+        scopeStack.push(newScope());
 
         try {
             yield* this.visitBlock(ctx.block());
@@ -3662,7 +3679,7 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
                 }
 
                 // Create local scope for the thread
-                const localScope = {};
+                const localScope = newScope();
                 for (let j = 0; j < params.length; j++) {
                     localScope[params[j]] = j < spawn.args.length ? spawn.args[j] : {};
                 }
@@ -3747,15 +3764,11 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
                     let si = 0;
                     while (si < stmts.length) {
                         try {
-                            yield stmts[si].start.line;
+                            if (this._yieldsLine(stmts[si])) yield stmts[si].start.line;
                             yield* this.visit(stmts[si]);
-                            if (this.activeThread) this.activeThread.asyncResultCache = {};
+                            yield;
                             si++;
                         } catch (inner) {
-                            if (inner instanceof AsyncPendingError) {
-                                yield { __schedulerCommand: true, type: 'AWAIT_ASYNC' };
-                                continue;
-                            }
                             throw this._positioned(inner, stmts[si]);
                         }
                     }
@@ -3767,8 +3780,7 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
             // The end of a thread's function is a stop point (spec v0.40.0): a stop the thread
             // asked for in its last statement or in its `return` ends it as stopped, and what it
             // returned is dropped.
-            const stop = this._scheduler?.takeStop(this.activeThread);
-            if (stop) throw stop;
+            this._stopPoint();
             return result;
         } catch (e) {
             // STOP_THREAD ended the thread (spec v0.39.0): its function's `onstop` block runs
@@ -3797,8 +3809,7 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
             }
             // The block's end is a stop point too: a KILL_THREAD it asked for itself, in its last
             // statement or its `return`, ends it as killed, and what it returned is dropped.
-            const stop = this._scheduler?.takeStop(thread);
-            if (stop) throw stop;
+            this._stopPoint();
         } catch (e) {
             if (e?.name === 'ThreadStop') thread.stopValue = {};
             else if (this._isScriptError(e)) {
@@ -3841,9 +3852,13 @@ class ReturnException extends Error {
     }
 }
 
-class AsyncPendingError extends Error {
-    constructor() {
-        super('async pending');
-        this.name = 'AsyncPendingError';
+// A call of an asynchronous host function: its result, null until the host answers or the call
+// times out (Scheduler.pollAsyncCalls).
+class AsyncCall {
+    constructor(name, timeoutMs) {
+        this.name = name;
+        this.timeoutMs = timeoutMs;
+        this.startedAt = Date.now();
+        this.result = null;
     }
 }

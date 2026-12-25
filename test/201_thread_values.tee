@@ -1,0 +1,81 @@
+// Each thread's value in the result is its own, also when several threads return the same global.
+list = [1, 2, 3]
+point = {"x": 1, "tags": ["a"]}
+
+function shared() do
+    return ::list
+end
+
+function twice() do
+    return [::point, ::point]
+end
+
+function stopped() do
+    loop true infinite do
+        x = 1
+    end
+    onstop do
+        return ::list
+    end
+end
+
+function stopper() do
+    STOP_THREAD(["s1", "s2"])
+end
+
+multi r do
+    thread a: shared()
+    thread b: shared()
+    thread c: twice()
+end
+r.a.value.1 = 99
+r.c.value.1.tags.1 = "changed"
+PRINT("a:", r.a.value)
+PRINT("b:", r.b.value)
+PRINT("global:", list)
+PRINT("c 1:", r.c.value.1)
+PRINT("c 2:", r.c.value.2)
+PRINT("point:", point)
+
+// A later block, without a result of its own, leaves the result of this one alone
+multi do
+    thread a: twice()
+    thread z: shared()
+end
+PRINT("keys:", KEYS(r), "a:", r.a.value)
+
+// The value of a stopped thread
+multi s do
+    thread s1: stopped()
+    thread s2: stopped()
+    thread k: stopper()
+end
+s.s1.value.1 = 99
+PRINT("s1:", s.s1.status, s.s1.value)
+PRINT("s2:", s.s2.status, s.s2.value)
+
+// A copy of a genuine Result is a genuine Result
+failed = ERR("no")
+function result() do
+    return ::failed
+end
+multi q do
+    thread a: result()
+    thread b: result()
+end
+q.a.value.value = "changed"
+PRINT("q:", IS_RESULT(q.a.value), q.a.value.value, IS_RESULT(q.b.value), q.b.value.value)
+
+// A block inside a thread
+function inner() do
+    multi n do
+        thread a: shared()
+        thread b: shared()
+    end
+    n.a.value.1 = 99
+    return n
+end
+multi m do
+    thread w: inner()
+end
+PRINT("nested:", m.w.value.a.value, m.w.value.b.value)

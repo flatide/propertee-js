@@ -9,11 +9,12 @@ export default class Scheduler {
         this.visitor = visitor;
         visitor.stopRequested = () => this._debugMode && this._stopped;
         visitor._scheduler = this;    // STOP_THREAD / KILL_THREAD (spec v0.39.0)
-        this._resumeFirst = null;     // a thread that stopped itself ends before another runs
+        this._resumeFirst = null;     // a thread whose turn goes on (see run)
         this._endedBeforeStart = [];  // threads stopped while they waited for their turn
         this.threads = new Map();     // id -> ThreadContext
         this.nextThreadId = 0;
-        this.currentThreadId = null;
+        this._nextTurn = 0;           // the threads' places in the round-robin (ThreadContext.turn)
+        this._lastTurn = -1;          // the place of the thread that ran last
 
         // Monitor state
         this.monitors = [];  // { interval, blockCtx, lastRun, visitorSnapshot }
@@ -80,34 +81,33 @@ export default class Scheduler {
     createThread(name, generator, globalSnapshot = null, moduleSnapshots = null, currentModule = null) {
         const id = this.nextThreadId++;
         const thread = new ThreadContext(id, name, generator, globalSnapshot, moduleSnapshots, currentModule);
+        thread.turn = this._nextTurn++;
         this.threads.set(id, thread);
         return thread;
     }
 
-    // Select next READY thread (round-robin)
+    _anyReady() {
+        for (const thread of this.threads.values()) {
+            if (thread.state === ThreadState.READY && !thread._awaitingSlot) return true;
+        }
+        return false;
+    }
+
+    // Select next READY thread: the first one after the thread that ran last, else the first of all
+    // (round-robin, in the order the threads started)
     selectNextThread() {
-        // A thread that named itself in STOP_THREAD ends at once, as the reference runtime's does
-        // at the statement boundary, before another thread runs.
         const first = this._resumeFirst;
         this._resumeFirst = null;
-        if (first && first.state === ThreadState.READY && first.pendingStop()) return first;
+        if (first && first.state === ThreadState.READY) return first;
 
-        const ids = Array.from(this.threads.keys()).sort((a, b) => a - b);
-        if (ids.length === 0) return null;
-
-        // Find next READY thread after current
-        const startIdx = this.currentThreadId !== null
-            ? ids.indexOf(this.currentThreadId)
-            : -1;
-
-        for (let i = 1; i <= ids.length; i++) {
-            const idx = (startIdx + i) % ids.length;
-            const thread = this.threads.get(ids[idx]);
-            if (thread.state === ThreadState.READY && !thread._awaitingSlot) {   // limit gate (spec v0.19.0)
-                return thread;
-            }
+        let next = null;
+        let lowest = null;
+        for (const thread of this.threads.values()) {
+            if (thread.state !== ThreadState.READY || thread._awaitingSlot) continue;   // limit gate (spec v0.19.0)
+            if (lowest === null || thread.turn < lowest.turn) lowest = thread;
+            if (thread.turn > this._lastTurn && (next === null || thread.turn < next.turn)) next = thread;
         }
-        return null;
+        return next ?? lowest;
     }
 
     // Wake sleeping threads whose time has come
@@ -120,28 +120,19 @@ export default class Scheduler {
         }
     }
 
-    // Poll BLOCKED threads for completed async operations
-    pollAsyncFutures() {
+    // Wake the BLOCKED threads whose asynchronous call has its result, or has timed out
+    pollAsyncCalls() {
         const now = Date.now();
         for (const thread of this.threads.values()) {
-            if (thread.state === ThreadState.BLOCKED) {
-                // Check timeout
-                if (thread.asyncTimeoutMs > 0 && (now - thread.asyncSubmitTime) > thread.asyncTimeoutMs) {
-                    const timeoutResult = { status: "error", ok: false, value: "timeout", [TEE_RESULT]: true };
-                    thread.asyncResultCache[thread.asyncCacheKey] = timeoutResult;
-                    if (thread.asyncCacheKey && thread.asyncCacheKey.startsWith('SHELL|')) {
-                        this.visitor._completeShellObservation(thread, timeoutResult);
-                    }
-                    thread.clearAsyncState();
-                    thread.markReady();
-                    continue;
-                }
-                // Check if promise resolved
-                if (thread.asyncResolved) {
-                    thread.asyncResultCache[thread.asyncCacheKey] = thread.asyncResolvedValue;
-                    thread.clearAsyncState();
-                    thread.markReady();
-                }
+            if (thread.state !== ThreadState.BLOCKED) continue;
+            const call = thread.asyncCall;
+            if (call.result === null && call.timeoutMs > 0 && now - call.startedAt > call.timeoutMs) {
+                call.result = { status: "error", ok: false, value: "timeout", [TEE_RESULT]: true };
+                if (call.name === 'SHELL') this.visitor._completeShellObservation(thread, call.result);
+            }
+            if (call.result !== null) {
+                thread.asyncCall = null;
+                thread.markReady();
             }
         }
     }
@@ -177,8 +168,8 @@ export default class Scheduler {
         return nothing ? (thread.stopMessage ?? 'Stopped') : v;
     }
 
-    // The end of a thread's function is a stop point (spec v0.40.0): a stop the thread asked for in
-    // its last statement or in its `return` is taken here — the ThreadStop to throw, or null.
+    // The stop asked of the thread, for the visitor to throw at one of its stop points (_stopPoint:
+    // the end of the thread's function, spec v0.40.0, among them), or null.
     takeStop(thread) {
         const stop = thread?.pendingStop();
         if (!stop) return null;
@@ -237,7 +228,7 @@ export default class Scheduler {
 
     // Process a yield value from a thread's generator
     processYield(thread, yieldValue) {
-        // undefined yield = normal statement boundary
+        // undefined yield = statement boundary: the thread's turn ends
         if (yieldValue === undefined) {
             thread.markReady();
             return;
@@ -258,7 +249,7 @@ export default class Scheduler {
                 }
 
                 case 'AWAIT_ASYNC': {
-                    thread.markBlocked();
+                    thread.markBlocked(yieldValue.call);
                     return;
                 }
 
@@ -307,6 +298,7 @@ export default class Scheduler {
         // Set up monitor if present
         if (monitorSpec) {
             this.monitors.push({
+                turn: this._nextTurn++,   // its place, after the threads that start with the block
                 interval: monitorSpec.interval,
                 blockCtx: monitorSpec.blockCtx,
                 lastRun: Date.now(),
@@ -328,13 +320,11 @@ export default class Scheduler {
 
         // Pre-build the live result collection with running entries
         // All keys are pre-resolved by the visitor (no nulls)
+        parentThread._resultCollection = null;   // not the last block's, which the script has now
         if (resultVarName !== null) {
-            const collection = {};
-            for (let i = 0; i < childIds.length; i++) {
-                const keyName = resultKeyNames[i];
-                collection[keyName] = { status: "running", ok: false, value: {}, [TEE_RESULT]: true };
-            }
-            parentThread._resultCollection = collection;
+            // fromEntries makes a member of every key, "__proto__" included
+            parentThread._resultCollection = Object.fromEntries(resultKeyNames.map(
+                key => [key, { status: "running", ok: false, value: {}, [TEE_RESULT]: true }]));
         }
     }
 
@@ -348,6 +338,7 @@ export default class Scheduler {
 
         // Update the live result collection in-place
         // All keys are pre-resolved by the visitor (no nulls)
+        // The value is copied: two threads that return the same global each have their own
         if (parent._resultCollection) {
             const idx = parent._childIds.indexOf(childThread.id);
             if (idx >= 0) {
@@ -363,14 +354,14 @@ export default class Scheduler {
                     parent._resultCollection[key] = {
                         status: "stopped",
                         ok: false,
-                        value: childThread.result,
+                        value: this.visitor.deepCopy(childThread.result),
                         [TEE_RESULT]: true
                     };
                 } else {
                     parent._resultCollection[key] = {
                         status: "done",
                         ok: true,
-                        value: childThread.result,
+                        value: this.visitor.deepCopy(childThread.result),
                         [TEE_RESULT]: true
                     };
                 }
@@ -381,7 +372,11 @@ export default class Scheduler {
         if (freesSlot && parent._childIds) {
             for (const cid of parent._childIds) {
                 const sib = this.threads.get(cid);
-                if (sib && sib._awaitingSlot) { sib._awaitingSlot = false; break; }
+                if (sib && sib._awaitingSlot) {
+                    sib._awaitingSlot = false;
+                    sib.turn = this._nextTurn++;   // it starts now, after the threads already running
+                    break;
+                }
             }
         }
 
@@ -399,6 +394,9 @@ export default class Scheduler {
                 resultVarName: parent.resultCollectionVarName,
                 collection: parent._resultCollection
             };
+
+            // The block is over: its threads, and the values they gave, are not needed any more
+            for (const id of parent._childIds) this.threads.delete(id);
         }
     }
 
@@ -408,12 +406,16 @@ export default class Scheduler {
         for (const monitor of this.monitors) {
             if (monitor.aborted) continue;   // a failed iteration stops mid-run runs; final still runs
             if (now - monitor.lastRun >= monitor.interval) {
+                const allWaited = !this._anyReady();
                 try {
                     this.executeMonitorSync(monitor);
                 } catch (e) {
                     this.visitor.stderr('[MONITOR ERROR]', e.message);
                     monitor.aborted = true;
                 }
+                // Every thread waited and the monitor woke some with a STOP_THREAD: they run after
+                // it in the round-robin, as in the reference runtime
+                if (allWaited && this._anyReady()) this._lastTurn = monitor.turn;
                 monitor.lastRun = Date.now();   // fixed-delay: measure the interval from after the body
             }
         }
@@ -430,7 +432,7 @@ export default class Scheduler {
         // spec v0.16.0: the monitor is a watchdog thread. Each iteration runs in a fresh
         // local scope (like a function invocation) seeded with a deep-copied CAPTURE of the
         // result collection; globals are the read-only snapshot, reachable via :: only.
-        const iterationScope = {};
+        const iterationScope = Object.create(null);
         if (parentThread.resultCollectionVarName && parentThread._resultCollection) {
             iterationScope[parentThread.resultCollectionVarName] =
                 this._monitorCollection(parentThread);
@@ -552,8 +554,8 @@ export default class Scheduler {
             // Wake sleeping threads
             this.wakeThreads(now);
 
-            // Poll async futures
-            this.pollAsyncFutures();
+            // Wake threads whose asynchronous call has its result
+            this.pollAsyncCalls();
 
             // Run monitors
             this.runMonitors();
@@ -588,7 +590,7 @@ export default class Scheduler {
                 break;
             }
 
-            this.currentThreadId = thread.id;
+            this._lastTurn = thread.turn;
             thread.markRunning();
 
             // Set active thread on visitor
@@ -596,9 +598,10 @@ export default class Scheduler {
 
             try {
                 // Step the generator. A stop asked for is thrown into it instead (spec v0.39.0):
-                // where it waits — a statement boundary, a SLEEP, a multi block — it ends.
+                // where it waits — a statement boundary, a SLEEP, a multi block — it ends. A line
+                // yielded for the debugger is no such place: the statement at it runs first.
                 let step;
-                const stop = thread.pendingStop();
+                const stop = thread.atLine ? 0 : thread.pendingStop();
                 if (stop) {
                     thread.stopHandled = stop;
                     thread._collectedResults = null;   // the block it waited at: its variable is not set
@@ -620,23 +623,23 @@ export default class Scheduler {
                     this.notifyChildCompleted(thread);
                 } else {
                     this.processYield(thread, step.value);
-                    if (thread.state === ThreadState.READY && thread.pendingStop()) this._resumeFirst = thread;
+                    const forceBreak = step.value?.__debugBreak === true;
+                    thread.atLine = forceBreak || typeof step.value === 'number';
+                    // A thread's turn ends at a statement's end (a bare yield). It goes on at a line,
+                    // which is for the debugger, and at the end of a statement in which the thread
+                    // stopped itself: its function ends, and its `onstop` block begins, before
+                    // another thread runs, as in the reference runtime.
+                    if (thread.state === ThreadState.READY && (thread.atLine || thread.pendingStop())) {
+                        this._resumeFirst = thread;
+                    }
 
-                    // Debug gating: pause after each step if in debug mode
-                    if (this._debugMode) {
-                        if (this._stopped) break;
+                    if (this._debugMode && this._stopped) break;
 
-                        // Extract line number from yield value (integers are line numbers)
-                        if (typeof step.value === 'number') {
-                            thread.debugLine = step.value;
-                        }
+                    // Debug gating: pause where a statement or an iteration is about to run, and at
+                    // a `debug` statement
+                    if (this._debugMode && thread.atLine) {
+                        thread.debugLine = forceBreak ? step.value.line : step.value;
                         thread.debugSourceId = thread.currentModule?.sourceId || this.visitor.sourceId;
-                        // Detect explicit debug break statement
-                        let forceBreak = false;
-                        if (step.value && step.value.__debugBreak) {
-                            thread.debugLine = step.value.line;
-                            forceBreak = true;
-                        }
 
                         this._lastLine = thread.debugLine;
                         const stepBreak = this._stepping &&
@@ -690,14 +693,14 @@ export default class Scheduler {
                     continue;
                 }
                 thread.markError(error);
-                this.notifyChildCompleted(thread);
 
                 // If main thread errors, propagate
                 if (thread.id === 0) {
                     throw error;
                 }
-                // Print child thread errors to stderr
+                // Print child thread errors to stderr, before the block's monitor shows the entry
                 this.visitor.stderr('[THREAD ERROR]', error.message);
+                this.notifyChildCompleted(thread);
             }
         }
 

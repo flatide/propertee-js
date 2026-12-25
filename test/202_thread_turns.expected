@@ -1,0 +1,86 @@
+-- if, elseif
+a elseif 1
+b 1
+a elseif 2
+b 2
+b 3
+a after
+b 4
+-- a call, and a built-in as the thread's function
+a first call
+b 1
+c built-in
+d value
+b 2
+d value
+a second call
+b 3
+b 4
+d 2
+-- loops: an iteration by itself is not a turn
+a 1
+b p 1
+a 2
+b q 2
+d 1
+e after an empty loop
+c 1
+d 3
+c 2
+-- an otherwise block, and debug
+a fallback
+c 1
+b after debug
+c 2
+c 3
+a 1
+c 4
+-- limit: a waiting thread takes its place when it starts
+a before
+b 1
+b 2
+b 3
+b 4
+a.1 1
+a.2 1
+a.1 2
+a.2 2
+c 1
+a.1 3
+a.2 3
+c 2
+a.1 4
+a.2 4
+c 3
+c 4
+d 1
+a end
+d 2
+d 3
+d 4
+-- a stop: onstop runs only for a function that has begun
+a ran
+a onstop
+stopper goes on
+stopped stopped
+onstop of a
+b 1
+onstop of a goes on
+b 2
+b 3
+b 4
+-- a loop after a stop
+a stopped cannot connect
+b stopped in the condition
+c stopped in the object
+d stopped in the array
+-- stopped by the monitor
+a onstop
+b onstop
+c onstop
+a onstop goes on
+b onstop goes on
+c onstop goes on
+-- an error is reported before the monitor's last pass
+[THREAD ERROR] Runtime Error at line 215:9: no
+monitor: error

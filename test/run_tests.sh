@@ -256,6 +256,39 @@ else
         echo "$actual" | head -20 | sed 's/^/  /'
         FAIL=$((FAIL + 1))
     fi
+
+    # Runtime test: a call of an asynchronous host function inside a statement: made once, waited for in place.
+    actual=$(node "$SCRIPT_DIR/run_async_call_test.js" 2>&1)
+    if [ "$actual" = "OK" ]; then
+        printf "${GREEN}PASS${NC} async_call (runtime)\n"
+        PASS=$((PASS + 1))
+    else
+        printf "${RED}FAIL${NC} async_call (runtime)\n"
+        echo "$actual" | head -20 | sed 's/^/  /'
+        FAIL=$((FAIL + 1))
+    fi
+
+    # Runtime test: names every JavaScript object has are ordinary names (toString, __proto__).
+    actual=$(node "$SCRIPT_DIR/run_inherited_names_test.js" 2>&1)
+    if [ "$actual" = "OK" ]; then
+        printf "${GREEN}PASS${NC} inherited_names (runtime)\n"
+        PASS=$((PASS + 1))
+    else
+        printf "${RED}FAIL${NC} inherited_names (runtime)\n"
+        echo "$actual" | head -20 | sed 's/^/  /'
+        FAIL=$((FAIL + 1))
+    fi
+
+    # Host-API test: a host function gets copies of the script's values.
+    actual=$(node "$SCRIPT_DIR/run_host_arguments_test.js" 2>&1)
+    if [ "$actual" = "OK" ]; then
+        printf "${GREEN}PASS${NC} host_arguments (host API)\n"
+        PASS=$((PASS + 1))
+    else
+        printf "${RED}FAIL${NC} host_arguments (host API)\n"
+        echo "$actual" | head -20 | sed 's/^/  /'
+        FAIL=$((FAIL + 1))
+    fi
 fi
 
 echo ""

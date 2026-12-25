@@ -1,0 +1,243 @@
+// A thread's turn ends when a statement ends: the statements inside an if, a loop or a function it
+// calls each end a turn, and so does the statement that holds them.
+function plain(n) do
+    PRINT(n, 1)
+    PRINT(n, 2)
+    PRINT(n, 3)
+    PRINT(n, 4)
+end
+
+function branch(n) do
+    if n == "never" then
+        PRINT(n, "then")
+    elseif true then
+        PRINT(n, "elseif 1")
+        PRINT(n, "elseif 2")
+    end
+    PRINT(n, "after")
+end
+
+function show(n, what) do
+    PRINT(n, what)
+end
+
+function caller(n) do
+    show(n, "first call")
+    show(n, "second call")
+end
+
+function value(n) do
+    PRINT(n, "value")
+    return 1
+end
+
+function sum(n) do
+    x = value(n) + value(n)
+    PRINT(n, x)
+end
+
+PRINT("-- if, elseif")
+multi do
+    thread : branch("a")
+    thread : plain("b")
+end
+
+PRINT("-- a call, and a built-in as the thread's function")
+multi do
+    thread : caller("a")
+    thread : plain("b")
+    thread : PRINT("c", "built-in")
+    thread : sum("d")
+end
+
+function over(n) do
+    loop v in [1, 2] do
+        PRINT(n, v)
+    end
+end
+
+function members(n) do
+    loop k, v in {"p": 1, "q": 2} do
+        PRINT(n, k, v)
+    end
+end
+
+function counting(n) do
+    i = 0
+    loop i < 2 do
+        i = i + 1
+        PRINT(n, i)
+    end
+end
+
+function skipping(n) do
+    loop v in [1, 2, 3] do
+        if v == 2 then
+            continue
+        end
+        PRINT(n, v)
+    end
+end
+
+function empty(n) do
+    loop v in [1, 2, 3] do
+    end
+    PRINT(n, "after an empty loop")
+end
+
+PRINT("-- loops: an iteration by itself is not a turn")
+multi do
+    thread : over("a")
+    thread : members("b")
+    thread : counting("c")
+    thread : skipping("d")
+    thread : empty("e")
+end
+
+function fallback(n) do
+    x = ERR("no") otherwise do
+        PRINT(n, "fallback")
+        x = 1
+    end
+    PRINT(n, x)
+end
+
+function definer(n) do
+    debug
+    PRINT(n, "after debug")
+end
+
+PRINT("-- an otherwise block, and debug")
+multi do
+    thread : fallback("a")
+    thread : definer("b")
+    thread : plain("c")
+end
+
+function outer(n) do
+    PRINT(n, "before")
+    multi do
+        thread : plain(n + ".1")
+        thread : plain(n + ".2")
+    end
+    PRINT(n, "end")
+end
+
+PRINT("-- limit: a waiting thread takes its place when it starts")
+multi limit 2 do
+    thread : outer("a")
+    thread : plain("b")
+    thread : plain("c")
+    thread : plain("d")
+end
+
+function first(n) do
+    PRINT(n, "ran")
+    PRINT(n, "ran on")
+    onstop do
+        PRINT(n, "onstop")
+    end
+end
+
+function stopper(keys) do
+    STOP_THREAD(keys, "enough")
+    PRINT("stopper goes on")
+end
+
+PRINT("-- a stop: onstop runs only for a function that has begun")
+multi r do
+    thread a: first("a")
+    thread s: stopper(["a", "b"])
+    thread b: first("b")
+end
+PRINT(r.a.status, r.b.status)
+
+function self() do
+    STOP_THREAD("a", "itself")
+    PRINT("never")
+    onstop do
+        PRINT("onstop of a")
+        PRINT("onstop of a goes on")
+    end
+end
+multi do
+    thread a: self()
+    thread b: plain("b")
+end
+
+// The start of a loop's iteration is a stop point too: a thread that stopped itself in an argument
+// or a condition does not run the loop that follows.
+function open(k) do
+    connection = ERR("refused") otherwise return STOP_THREAD(k, "cannot connect")
+    return connection
+end
+
+function serve(connection, k) do
+    loop true infinite do
+        PRINT(k, "serving", connection)
+    end
+end
+
+function connect(k) do
+    serve(open(k), k)
+end
+
+function never(k) do
+    loop STOP_THREAD(k, "in the condition") == {} infinite do
+    end
+end
+
+function members(k) do
+    loop name, value in {"a": STOP_THREAD(k, "in the object"), "b": 2} do
+        PRINT(k, name, value)
+    end
+end
+
+function elements(k) do
+    loop value in [STOP_THREAD(k, "in the array"), 2] do
+        PRINT(k, value)
+    end
+end
+
+PRINT("-- a loop after a stop")
+multi l do
+    thread a: connect("a")
+    thread b: never("b")
+    thread c: members("c")
+    thread d: elements("d")
+end
+loop k, e in l do
+    PRINT(k, e.status, e.value)
+end
+
+function fails() do
+    if true then
+        FAIL("no")
+    end
+end
+
+// Threads that a monitor stops together end in the order of the block, whichever ran last.
+function sleeper(k, first) do
+    SLEEP(first)
+    SLEEP(60000)
+    onstop do
+        PRINT(k, "onstop")
+        PRINT(k, "onstop goes on")
+    end
+end
+
+PRINT("-- stopped by the monitor")
+multi do
+    thread a: sleeper("a", 50)
+    thread b: sleeper("b", 0)
+    thread c: sleeper("c", 0)
+monitor 500
+    STOP_THREAD(["a", "b", "c"])
+end
+
+PRINT("-- an error is reported before the monitor's last pass")
+multi e do
+    thread a: fails()
+monitor 200
+    PRINT("monitor:", e.a.status)
+end

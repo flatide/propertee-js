@@ -1,0 +1,121 @@
+// A loop goes over the elements the collection had when the loop started. What the body assigns to
+// the variable changes the variable, which the script sees after the loop, not the loop.
+
+a = [1, 2, 3]
+loop v in a do
+    a.3 = 9
+    a.1 = 0
+    PRINT("value", v)
+end
+PRINT(a)
+
+a = ["x", "y"]
+loop i, v in a do
+    a.2 = "changed"
+    PRINT("index", i, v)
+end
+PRINT(a)
+
+o = {"a": 1, "b": 2, "c": 3}
+loop v in o do
+    o.b = 7
+    PRINT("member value", v)
+end
+PRINT(o)
+
+o = {"a": 1, "b": 2}
+loop k, v in o do
+    o.b = 7
+    o.$(k + " new") = v
+    PRINT("member", k, v)
+end
+PRINT(o)
+
+// The array and the object of a member
+r = {"list": [1, 2], "map": {"x": 1, "y": 2}}
+loop v in r.list do
+    r.list.2 = "changed"
+    PRINT("in a member", v)
+end
+loop k, v in r.map do
+    r.map.y = "changed"
+    PRINT("in a member", k, v)
+end
+PRINT(r)
+
+// The whole variable
+a = [1, 2]
+loop v in a do
+    a = PUSH(a, v)
+    PRINT("whole", v)
+end
+PRINT(a)
+o = {"a": 1, "b": 2}
+loop k, v in o do
+    o = REMOVE_KEY(o, "b")
+    PRINT("whole", k, v)
+end
+PRINT(o)
+
+// A function changes the global that the loop goes over
+function change() do
+    ::a.2 = "changed"
+end
+a = [1, 2]
+loop v in a do
+    change()
+    PRINT("by a function", v)
+end
+PRINT(a)
+
+// A loop in a loop over the same array: each has the elements of its own start
+a = [1, 2]
+loop v in a do
+    a.2 = 5
+    loop w in a do
+        a.2 = 6
+        PRINT("inner", v, w)
+    end
+end
+PRINT(a)
+
+// What a built-in function gives holds copies of the elements: a change inside an element of the
+// variable does not show in it.
+orders = [{"id": 2, "state": "new"}, {"id": 1, "state": "new"}]
+loop order in SORT_BY(orders, "id") do
+    orders.1.state = "done"
+    PRINT("sorted", order.id, order.state)
+end
+PRINT(orders)
+
+function count() do
+    ::a.2.n = ::a.2.n + 1
+    ::o.y.n = ::o.y.n + 1
+    return ::a.2.n
+end
+a = [{"n": 0}, {"n": 0}]
+o = {"x": {"n": 0}, "y": {"n": 0}}
+PRINT("PUSH", PUSH(a, a.2), count())
+PRINT("POP", POP(PUSH(a, 1)), count())
+PRINT("CONCAT", CONCAT(a, a), count())
+PRINT("SLICE", SLICE(a, 2), count())
+PRINT("SORT_BY", SORT_BY(a, "n"), count())
+PRINT("SORT_BY_DESC", SORT_BY_DESC(a, "n"), count())
+PRINT("REVERSE", REVERSE(a), count())
+PRINT("VALUES", VALUES(o), count())
+PRINT("ENTRIES", ENTRIES(o), count())
+PRINT("MERGE", MERGE(o, {"z": 1}), count())
+PRINT("REMOVE_KEY", REMOVE_KEY(o, "x"), count())
+
+// In a thread's function the variable is a local one
+function work(list) do
+    loop v in list do
+        list.2 = "changed"
+        PRINT("in a thread", v)
+    end
+    return list
+end
+multi r do
+    thread a: work([1, 2])
+end
+PRINT(r.a.value)

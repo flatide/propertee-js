@@ -5335,6 +5335,8 @@ class ThreadContext {
         this.name = name;
         this.generator = generator;
         this.state = ThreadState.READY;
+        this.turn = 0;   // its place in the round-robin, given when it starts (Scheduler)
+        this.atLine = false;   // it waits at a line yielded for the debugger, not at a stop point
 
         // Scope stack - thread-private local variables
         this.scopeStack = [];
@@ -5376,13 +5378,8 @@ class ThreadContext {
         // Child thread tracking
         this.waitingForChildren = null;  // Set of child thread IDs when WAITING
 
-        // Async external function state
-        this.asyncResultCache = {};
-        this.asyncResolved = false;
-        this.asyncResolvedValue = null;
-        this.asyncCacheKey = null;
-        this.asyncTimeoutMs = 0;
-        this.asyncSubmitTime = 0;
+        // The asynchronous host call this thread waits for while BLOCKED
+        this.asyncCall = null;
 
         // Monitor-only worker projection. One slot is reused for sequential SHELL calls; no
         // per-command history is retained by the language runtime.
@@ -5416,7 +5413,7 @@ class ThreadContext {
 
     // --- Scope management ---
 
-    pushScope(scope = {}) {
+    pushScope(scope = Object.create(null)) {
         this.scopeStack.push(scope);
     }
 
@@ -5477,16 +5474,9 @@ class ThreadContext {
         this.sleepUntil = until;
     }
 
-    markBlocked() {
+    markBlocked(call) {
         this.state = ThreadState.BLOCKED;
-    }
-
-    clearAsyncState() {
-        this.asyncResolved = false;
-        this.asyncResolvedValue = null;
-        this.asyncCacheKey = null;
-        this.asyncTimeoutMs = 0;
-        this.asyncSubmitTime = 0;
+        this.asyncCall = call;
     }
 
     markWaiting(childIds) {
@@ -5553,11 +5543,12 @@ class Scheduler {
         this.visitor = visitor;
         visitor.stopRequested = () => this._debugMode && this._stopped;
         visitor._scheduler = this;    // STOP_THREAD / KILL_THREAD (spec v0.39.0)
-        this._resumeFirst = null;     // a thread that stopped itself ends before another runs
+        this._resumeFirst = null;     // a thread whose turn goes on (see run)
         this._endedBeforeStart = [];  // threads stopped while they waited for their turn
         this.threads = new Map();     // id -> ThreadContext
         this.nextThreadId = 0;
-        this.currentThreadId = null;
+        this._nextTurn = 0;           // the threads' places in the round-robin (ThreadContext.turn)
+        this._lastTurn = -1;          // the place of the thread that ran last
 
         // Monitor state
         this.monitors = [];  // { interval, blockCtx, lastRun, visitorSnapshot }
@@ -5624,34 +5615,33 @@ class Scheduler {
     createThread(name, generator, globalSnapshot = null, moduleSnapshots = null, currentModule = null) {
         const id = this.nextThreadId++;
         const thread = new ThreadContext(id, name, generator, globalSnapshot, moduleSnapshots, currentModule);
+        thread.turn = this._nextTurn++;
         this.threads.set(id, thread);
         return thread;
     }
 
-    // Select next READY thread (round-robin)
+    _anyReady() {
+        for (const thread of this.threads.values()) {
+            if (thread.state === ThreadState.READY && !thread._awaitingSlot) return true;
+        }
+        return false;
+    }
+
+    // Select next READY thread: the first one after the thread that ran last, else the first of all
+    // (round-robin, in the order the threads started)
     selectNextThread() {
-        // A thread that named itself in STOP_THREAD ends at once, as the reference runtime's does
-        // at the statement boundary, before another thread runs.
         const first = this._resumeFirst;
         this._resumeFirst = null;
-        if (first && first.state === ThreadState.READY && first.pendingStop()) return first;
+        if (first && first.state === ThreadState.READY) return first;
 
-        const ids = Array.from(this.threads.keys()).sort((a, b) => a - b);
-        if (ids.length === 0) return null;
-
-        // Find next READY thread after current
-        const startIdx = this.currentThreadId !== null
-            ? ids.indexOf(this.currentThreadId)
-            : -1;
-
-        for (let i = 1; i <= ids.length; i++) {
-            const idx = (startIdx + i) % ids.length;
-            const thread = this.threads.get(ids[idx]);
-            if (thread.state === ThreadState.READY && !thread._awaitingSlot) {   // limit gate (spec v0.19.0)
-                return thread;
-            }
+        let next = null;
+        let lowest = null;
+        for (const thread of this.threads.values()) {
+            if (thread.state !== ThreadState.READY || thread._awaitingSlot) continue;   // limit gate (spec v0.19.0)
+            if (lowest === null || thread.turn < lowest.turn) lowest = thread;
+            if (thread.turn > this._lastTurn && (next === null || thread.turn < next.turn)) next = thread;
         }
-        return null;
+        return next ?? lowest;
     }
 
     // Wake sleeping threads whose time has come
@@ -5664,28 +5654,19 @@ class Scheduler {
         }
     }
 
-    // Poll BLOCKED threads for completed async operations
-    pollAsyncFutures() {
+    // Wake the BLOCKED threads whose asynchronous call has its result, or has timed out
+    pollAsyncCalls() {
         const now = Date.now();
         for (const thread of this.threads.values()) {
-            if (thread.state === ThreadState.BLOCKED) {
-                // Check timeout
-                if (thread.asyncTimeoutMs > 0 && (now - thread.asyncSubmitTime) > thread.asyncTimeoutMs) {
-                    const timeoutResult = { status: "error", ok: false, value: "timeout", [TEE_RESULT]: true };
-                    thread.asyncResultCache[thread.asyncCacheKey] = timeoutResult;
-                    if (thread.asyncCacheKey && thread.asyncCacheKey.startsWith('SHELL|')) {
-                        this.visitor._completeShellObservation(thread, timeoutResult);
-                    }
-                    thread.clearAsyncState();
-                    thread.markReady();
-                    continue;
-                }
-                // Check if promise resolved
-                if (thread.asyncResolved) {
-                    thread.asyncResultCache[thread.asyncCacheKey] = thread.asyncResolvedValue;
-                    thread.clearAsyncState();
-                    thread.markReady();
-                }
+            if (thread.state !== ThreadState.BLOCKED) continue;
+            const call = thread.asyncCall;
+            if (call.result === null && call.timeoutMs > 0 && now - call.startedAt > call.timeoutMs) {
+                call.result = { status: "error", ok: false, value: "timeout", [TEE_RESULT]: true };
+                if (call.name === 'SHELL') this.visitor._completeShellObservation(thread, call.result);
+            }
+            if (call.result !== null) {
+                thread.asyncCall = null;
+                thread.markReady();
             }
         }
     }
@@ -5721,8 +5702,8 @@ class Scheduler {
         return nothing ? (thread.stopMessage ?? 'Stopped') : v;
     }
 
-    // The end of a thread's function is a stop point (spec v0.40.0): a stop the thread asked for in
-    // its last statement or in its `return` is taken here — the ThreadStop to throw, or null.
+    // The stop asked of the thread, for the visitor to throw at one of its stop points (_stopPoint:
+    // the end of the thread's function, spec v0.40.0, among them), or null.
     takeStop(thread) {
         const stop = thread?.pendingStop();
         if (!stop) return null;
@@ -5781,7 +5762,7 @@ class Scheduler {
 
     // Process a yield value from a thread's generator
     processYield(thread, yieldValue) {
-        // undefined yield = normal statement boundary
+        // undefined yield = statement boundary: the thread's turn ends
         if (yieldValue === undefined) {
             thread.markReady();
             return;
@@ -5802,7 +5783,7 @@ class Scheduler {
                 }
 
                 case 'AWAIT_ASYNC': {
-                    thread.markBlocked();
+                    thread.markBlocked(yieldValue.call);
                     return;
                 }
 
@@ -5851,6 +5832,7 @@ class Scheduler {
         // Set up monitor if present
         if (monitorSpec) {
             this.monitors.push({
+                turn: this._nextTurn++,   // its place, after the threads that start with the block
                 interval: monitorSpec.interval,
                 blockCtx: monitorSpec.blockCtx,
                 lastRun: Date.now(),
@@ -5872,13 +5854,11 @@ class Scheduler {
 
         // Pre-build the live result collection with running entries
         // All keys are pre-resolved by the visitor (no nulls)
+        parentThread._resultCollection = null;   // not the last block's, which the script has now
         if (resultVarName !== null) {
-            const collection = {};
-            for (let i = 0; i < childIds.length; i++) {
-                const keyName = resultKeyNames[i];
-                collection[keyName] = { status: "running", ok: false, value: {}, [TEE_RESULT]: true };
-            }
-            parentThread._resultCollection = collection;
+            // fromEntries makes a member of every key, "__proto__" included
+            parentThread._resultCollection = Object.fromEntries(resultKeyNames.map(
+                key => [key, { status: "running", ok: false, value: {}, [TEE_RESULT]: true }]));
         }
     }
 
@@ -5892,6 +5872,7 @@ class Scheduler {
 
         // Update the live result collection in-place
         // All keys are pre-resolved by the visitor (no nulls)
+        // The value is copied: two threads that return the same global each have their own
         if (parent._resultCollection) {
             const idx = parent._childIds.indexOf(childThread.id);
             if (idx >= 0) {
@@ -5907,14 +5888,14 @@ class Scheduler {
                     parent._resultCollection[key] = {
                         status: "stopped",
                         ok: false,
-                        value: childThread.result,
+                        value: this.visitor.deepCopy(childThread.result),
                         [TEE_RESULT]: true
                     };
                 } else {
                     parent._resultCollection[key] = {
                         status: "done",
                         ok: true,
-                        value: childThread.result,
+                        value: this.visitor.deepCopy(childThread.result),
                         [TEE_RESULT]: true
                     };
                 }
@@ -5925,7 +5906,11 @@ class Scheduler {
         if (freesSlot && parent._childIds) {
             for (const cid of parent._childIds) {
                 const sib = this.threads.get(cid);
-                if (sib && sib._awaitingSlot) { sib._awaitingSlot = false; break; }
+                if (sib && sib._awaitingSlot) {
+                    sib._awaitingSlot = false;
+                    sib.turn = this._nextTurn++;   // it starts now, after the threads already running
+                    break;
+                }
             }
         }
 
@@ -5943,6 +5928,9 @@ class Scheduler {
                 resultVarName: parent.resultCollectionVarName,
                 collection: parent._resultCollection
             };
+
+            // The block is over: its threads, and the values they gave, are not needed any more
+            for (const id of parent._childIds) this.threads.delete(id);
         }
     }
 
@@ -5952,12 +5940,16 @@ class Scheduler {
         for (const monitor of this.monitors) {
             if (monitor.aborted) continue;   // a failed iteration stops mid-run runs; final still runs
             if (now - monitor.lastRun >= monitor.interval) {
+                const allWaited = !this._anyReady();
                 try {
                     this.executeMonitorSync(monitor);
                 } catch (e) {
                     this.visitor.stderr('[MONITOR ERROR]', e.message);
                     monitor.aborted = true;
                 }
+                // Every thread waited and the monitor woke some with a STOP_THREAD: they run after
+                // it in the round-robin, as in the reference runtime
+                if (allWaited && this._anyReady()) this._lastTurn = monitor.turn;
                 monitor.lastRun = Date.now();   // fixed-delay: measure the interval from after the body
             }
         }
@@ -5974,7 +5966,7 @@ class Scheduler {
         // spec v0.16.0: the monitor is a watchdog thread. Each iteration runs in a fresh
         // local scope (like a function invocation) seeded with a deep-copied CAPTURE of the
         // result collection; globals are the read-only snapshot, reachable via :: only.
-        const iterationScope = {};
+        const iterationScope = Object.create(null);
         if (parentThread.resultCollectionVarName && parentThread._resultCollection) {
             iterationScope[parentThread.resultCollectionVarName] =
                 this._monitorCollection(parentThread);
@@ -6096,8 +6088,8 @@ class Scheduler {
             // Wake sleeping threads
             this.wakeThreads(now);
 
-            // Poll async futures
-            this.pollAsyncFutures();
+            // Wake threads whose asynchronous call has its result
+            this.pollAsyncCalls();
 
             // Run monitors
             this.runMonitors();
@@ -6132,7 +6124,7 @@ class Scheduler {
                 break;
             }
 
-            this.currentThreadId = thread.id;
+            this._lastTurn = thread.turn;
             thread.markRunning();
 
             // Set active thread on visitor
@@ -6140,9 +6132,10 @@ class Scheduler {
 
             try {
                 // Step the generator. A stop asked for is thrown into it instead (spec v0.39.0):
-                // where it waits — a statement boundary, a SLEEP, a multi block — it ends.
+                // where it waits — a statement boundary, a SLEEP, a multi block — it ends. A line
+                // yielded for the debugger is no such place: the statement at it runs first.
                 let step;
-                const stop = thread.pendingStop();
+                const stop = thread.atLine ? 0 : thread.pendingStop();
                 if (stop) {
                     thread.stopHandled = stop;
                     thread._collectedResults = null;   // the block it waited at: its variable is not set
@@ -6164,23 +6157,23 @@ class Scheduler {
                     this.notifyChildCompleted(thread);
                 } else {
                     this.processYield(thread, step.value);
-                    if (thread.state === ThreadState.READY && thread.pendingStop()) this._resumeFirst = thread;
+                    const forceBreak = step.value?.__debugBreak === true;
+                    thread.atLine = forceBreak || typeof step.value === 'number';
+                    // A thread's turn ends at a statement's end (a bare yield). It goes on at a line,
+                    // which is for the debugger, and at the end of a statement in which the thread
+                    // stopped itself: its function ends, and its `onstop` block begins, before
+                    // another thread runs, as in the reference runtime.
+                    if (thread.state === ThreadState.READY && (thread.atLine || thread.pendingStop())) {
+                        this._resumeFirst = thread;
+                    }
 
-                    // Debug gating: pause after each step if in debug mode
-                    if (this._debugMode) {
-                        if (this._stopped) break;
+                    if (this._debugMode && this._stopped) break;
 
-                        // Extract line number from yield value (integers are line numbers)
-                        if (typeof step.value === 'number') {
-                            thread.debugLine = step.value;
-                        }
+                    // Debug gating: pause where a statement or an iteration is about to run, and at
+                    // a `debug` statement
+                    if (this._debugMode && thread.atLine) {
+                        thread.debugLine = forceBreak ? step.value.line : step.value;
                         thread.debugSourceId = thread.currentModule?.sourceId || this.visitor.sourceId;
-                        // Detect explicit debug break statement
-                        let forceBreak = false;
-                        if (step.value && step.value.__debugBreak) {
-                            thread.debugLine = step.value.line;
-                            forceBreak = true;
-                        }
 
                         this._lastLine = thread.debugLine;
                         const stepBreak = this._stepping &&
@@ -6234,14 +6227,14 @@ class Scheduler {
                     continue;
                 }
                 thread.markError(error);
-                this.notifyChildCompleted(thread);
 
                 // If main thread errors, propagate
                 if (thread.id === 0) {
                     throw error;
                 }
-                // Print child thread errors to stderr
+                // Print child thread errors to stderr, before the block's monitor shows the entry
                 this.visitor.stderr('[THREAD ERROR]', error.message);
+                this.notifyChildCompleted(thread);
             }
         }
 
@@ -6311,6 +6304,23 @@ function isGenuineResult(v) {
 // obj.hasOwnProperty(key) fails on data that has a "hasOwnProperty" key of its own.
 function hasOwnKey(obj, key) {
     return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+// obj[key] = value for a key a script or its data chose. On a JS object a plain write to
+// "__proto__" makes no member: it sets what the object inherits from.
+function setMember(obj, key, value) {
+    if (key === '__proto__') {
+        Object.defineProperty(obj, key, { value, writable: true, enumerable: true, configurable: true });
+    } else {
+        obj[key] = value;
+    }
+}
+
+// Variables by name: a script's globals, a function's locals, the properties. The object inherits
+// nothing, so `name in scope` finds only what was put there, and any name can be a variable —
+// `toString` and `__proto__`, which leads to the object every other one inherits from, included.
+function newScope(entries) {
+    return Object.assign(Object.create(null), entries);
 }
 
 class ModuleErrorListener extends antlr4.error.ErrorListener {
@@ -6843,7 +6853,7 @@ function parseJson(text, fn) {
             if (Array.isArray(v)) return v.map(convert);
             if (typeof v === 'object') {
                 const result = {};
-                for (const [k, val] of Object.entries(v)) result[k] = convert(val);
+                for (const [k, val] of Object.entries(v)) setMember(result, k, convert(val));
                 return result;
             }
             return v;
@@ -6889,7 +6899,7 @@ function matchObject(match) {
     const value = (v) => (v === undefined ? {} : v);
     const named = {};
     // match.groups has no prototype; its keys are the group names in pattern order.
-    if (match.groups) for (const name of Object.keys(match.groups)) named[name] = value(match.groups[name]);
+    if (match.groups) for (const name of Object.keys(match.groups)) setMember(named, name, value(match.groups[name]));
     return { match: match[0], position: match.index + 1, groups: match.slice(1).map(value), named };
 }
 
@@ -6937,7 +6947,7 @@ function editDistance(a, b) {
 class ProperTeeCustomVisitor extends ProperTeeVisitor {
     constructor(builtInProperties = {}, builtInFunctions = {}, ioStreams = {}, options = {}) {
         super();
-        this.variables = {};
+        this.variables = newScope();
         this.userDefinedFunctions = Object.create(null);
         this.moduleAliases = Object.create(null);
         this.modulesByIdentity = Object.create(null);
@@ -6949,6 +6959,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
         // Threading context flags (used by main thread when no scheduler)
         this.inMultiContext = false;
         this.multiResultVars = new Map();
+        this._hostFunctions = new Set();   // the names registerExternal(Async) gave
         this.inMonitorContext = false;
         this.inThreadContext = false;
         this.currentFunctionContext = null;
@@ -6974,10 +6985,10 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
         // snapshot that does not contain itself (so JSON_FORMAT(_PROPS) cannot recurse). A caller-supplied
         // `_PROPS` key is left as-is.
         if (builtInProperties && Object.prototype.hasOwnProperty.call(builtInProperties, '_PROPS')) {
-            this.properties = builtInProperties;
+            this.properties = newScope(builtInProperties);
         } else {
             const incoming = builtInProperties || {};
-            this.properties = { ...incoming, _PROPS: { ...incoming } };
+            this.properties = newScope({ ...incoming, _PROPS: { ...incoming } });
         }
 
         // Reserved `_ARGS` (spec v0.20.0): the positional invocation arguments as a string array.
@@ -6990,10 +7001,8 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
             if (nonFinite) throw new Error(`Runtime Error: ${nonFinite}`);
         }
 
-        this._argsFromProps = Object.prototype.hasOwnProperty.call(this.properties, '_ARGS');
-        if (!this._argsFromProps) {
-            this.properties = { ...this.properties, _ARGS: [] };
-        }
+        this._argsFromProps = '_ARGS' in this.properties;
+        if (!this._argsFromProps) this.properties._ARGS = [];
 
         this.stdin = ioStreams.stdin || null;
         this.stdout = ioStreams.stdout || ((...args) => console.log(...args));
@@ -7010,7 +7019,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
             if (value === TEE_NULL) return value;   // still written `null` (spec v0.41.0)
             if (Array.isArray(value)) return value.map(item => this.deepCopy(item));
             const copy = {};
-            for (const key of Object.keys(value)) copy[key] = this.deepCopy(value[key]);
+            for (const key of Object.keys(value)) setMember(copy, key, this.deepCopy(value[key]));
             // A genuine Result stays genuine across copies (spec v0.10.0 — origin propagation;
             // Object.keys skips symbol keys, so carry the brand explicitly).
             if (value[TEE_RESULT] === true) copy[TEE_RESULT] = true;
@@ -7475,6 +7484,14 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
             }
         };
 
+        // The array or object these give holds copies of the elements, as in the reference runtime: a
+        // loop over SORT_BY(list, "id") does not see what its body assigns inside an element of list.
+        for (const name of ['PUSH', 'POP', 'CONCAT', 'SLICE', 'SORT_BY', 'SORT_BY_DESC', 'REVERSE',
+            'VALUES', 'ENTRIES', 'MERGE', 'REMOVE_KEY']) {
+            const builtIn = defaultFunctions[name];
+            defaultFunctions[name] = (...args) => this.deepCopy(builtIn(...args));
+        }
+
         this.functions = { ...defaultFunctions, ...builtInFunctions };
 
         // The stubs below throw: an external's throw is its error Result (spec v0.37.0).
@@ -7573,15 +7590,18 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
     // {ok: false, value: "error message"}.
     // The call gives a Result, as in the reference runtime (spec v0.37.0): what the host returns
     // is the value of an ok Result, a Result included, and what it throws an error Result. The
-    // value is copied, so a host that keeps it cannot change the script's.
+    // arguments and the value are copied: what the host does with them, at once or later, does not
+    // change the script's.
     registerExternal(name, func) {
         requireReplaceableName(name);   // host-API error for PRINT/PRINTF/SLEEP/FAIL/UNWRAP (spec v0.13.0)
+        this._hostFunctions.add(name);
         this.functions[name] = (...args) => {
+            const safeCopyArgs = args.map(a => this.deepCopy(a));
             const shellThread = name === 'SHELL' ? this.activeThread : null;
             if (shellThread) this._startShellObservation(shellThread);
             let result;
             try {
-                result = externalResult(name, this.deepCopy(func(...args)));   // no Infinity or NaN (spec v0.36.0)
+                result = externalResult(name, this.deepCopy(func(...safeCopyArgs)));   // no Infinity or NaN (spec v0.36.0)
             } catch (e) {
                 result = makeResult('error', false, e.message);
             }
@@ -7595,6 +7615,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
     // The function can be synchronous or return a Promise for truly async operations.
     registerExternalAsync(name, func, timeoutMs = 0) {
         requireReplaceableName(name);   // host-API error for PRINT/PRINTF/SLEEP/FAIL/UNWRAP (spec v0.13.0)
+        this._hostFunctions.add(name);
         const self = this;
         this.functions[name] = (...args) => {
             if (!self.activeThread) {
@@ -7605,33 +7626,11 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
                 throw new Error("Runtime Error: Async function '" + name + "' cannot be called in monitor blocks");
             }
 
-            // Build cache key
-            const formatJsonValue = (value) => {
-                if (value === null || value === undefined || value === TEE_NULL) return 'null';
-                if (typeof value === 'string') return "'" + value + "'";
-                if (typeof value === 'boolean') return String(value);
-                if (typeof value === 'number') return String(value);
-                if (Array.isArray(value)) return '[ ' + value.map(v => formatJsonValue(v)).join(', ') + ' ]';
-                if (typeof value === 'object') {
-                    const keys = Object.keys(value);
-                    return '{ ' + keys.map(k => '"' + k + '": ' + formatJsonValue(value[k])).join(', ') + ' }';
-                }
-                return String(value);
-            };
-            const cacheKey = name + "|" + formatJsonValue(args);
-
-            // Check cache first (result from completed async operation)
-            if (cacheKey in thread.asyncResultCache) {
-                const cached = thread.asyncResultCache[cacheKey];
-                if (name === 'SHELL') self._completeShellObservation(thread, cached);
-                return cached;
-            }
-
             if (name === 'SHELL') self._startShellObservation(thread);
 
             // Deep-copy args for safety
             const safeCopyArgs = args.map(a => self.deepCopy(a));
-            const currentCacheKey = cacheKey;
+            const call = new AsyncCall(name, timeoutMs);
 
             // Execute function asynchronously via setTimeout to yield to event loop.
             // Supports both sync functions and functions that return Promises.
@@ -7653,22 +7652,13 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
                 }, 0);
             });
 
-            // When promise resolves, store result on thread (only if still waiting for same key)
+            // An answer after the call timed out is dropped
             promise.then((result) => {
-                if (thread.asyncCacheKey === currentCacheKey) {
-                    thread.asyncResolved = true;
-                    thread.asyncResolvedValue = result;
-                    if (name === 'SHELL') self._completeShellObservation(thread, result);
-                }
+                if (call.result !== null) return;
+                call.result = result;
+                if (name === 'SHELL') self._completeShellObservation(thread, result);
             });
-
-            // Store async state on thread
-            thread.asyncCacheKey = cacheKey;
-            thread.asyncTimeoutMs = timeoutMs;
-            thread.asyncSubmitTime = Date.now();
-
-            // Throw to unwind expression evaluation
-            throw new AsyncPendingError();
+            return call;   // _builtinCall waits for its result
         };
     }
 
@@ -8003,7 +7993,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
     }
 
     _liveModuleGlobals() {
-        const out = {};
+        const out = Object.create(null);
         for (const [identity, module] of Object.entries(this.modulesByIdentity)) {
             out[identity] = module.variables;
         }
@@ -8048,6 +8038,28 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
 
     // --- Root and Block (statement-level, yield at boundaries) ---
 
+    // A statement ends with a bare `yield`: the boundary where the thread's turn ends and the next
+    // one runs, as in the reference runtime. A yielded line — before a statement and before a loop's
+    // iteration — is for the debugger only, and the thread keeps its turn (Scheduler.run).
+    _debugging() {
+        return this._scheduler?._debugMode === true;
+    }
+
+    // Whether the line of a statement is yielded: not that of a `debug` statement, which makes a
+    // stop of its own (visitDebugStmt). So a statement stops the debugger once.
+    _yieldsLine(statement) {
+        return this._debugging() && !(statement instanceof ProperTeeParser.FlowStmtContext
+            && statement.flowControl() instanceof ProperTeeParser.DebugStmtContext);
+    }
+
+    // A place, besides a statement's end, where a thread ends that was asked to stop (spec v0.39.0),
+    // as one that stops itself inside an expression: the start of a loop's iteration, a SLEEP or a
+    // call of a host function, and the end of the thread's function.
+    _stopPoint() {
+        const stop = this._scheduler?.takeStop(this.activeThread);
+        if (stop) throw stop;
+    }
+
     *visitRoot(ctx) {
         this.hasExplicitReturn = false;   // per run: REPL snippets reuse one visitor
         this.returnValue = {};
@@ -8061,15 +8073,11 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
         try {
             while (i < statements.length) {
                 try {
-                    yield statements[i].start.line;
+                    if (this._yieldsLine(statements[i])) yield statements[i].start.line;
                     result = yield* this.visit(statements[i]);
-                    if (this.activeThread) this.activeThread.asyncResultCache = {};
+                    yield;
                     i++;
                 } catch (inner) {
-                    if (inner instanceof AsyncPendingError) {
-                        yield { __schedulerCommand: true, type: 'AWAIT_ASYNC' };
-                        continue; // retry same statement
-                    }
                     throw this._positioned(inner, statements[i]);
                 }
             }
@@ -8247,7 +8255,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
     _loadModule({ identity, moduleId, version, sourceId, text }, load) {
         const root = this._parseModule(text, sourceId, identity);
         this._rejectModuleIfBlocked(root, sourceId);
-        const module = { identity, moduleId, version, sourceId, variables: {},
+        const module = { identity, moduleId, version, sourceId, variables: newScope(),
             functions: Object.create(null), aliases: null };
         for (const statement of root.statement()) {
             if (statement instanceof ProperTeeParser.FuncDefStmtContext) {
@@ -8308,15 +8316,11 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
 
         while (i < statements.length) {
             try {
-                yield statements[i].start.line;
+                if (this._yieldsLine(statements[i])) yield statements[i].start.line;
                 result = yield* this.visit(statements[i]);
-                if (this.activeThread) this.activeThread.asyncResultCache = {};
+                yield;
                 i++;
             } catch (inner) {
-                if (inner instanceof AsyncPendingError) {
-                    yield { __schedulerCommand: true, type: 'AWAIT_ASYNC' };
-                    continue;
-                }
                 throw this._positioned(inner, statements[i]);
             }
         }
@@ -8420,7 +8424,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
                 }
                 targetObj[idx] = this.deepCopy(value);
             } else {
-                targetObj[this._objectKey(key)] = this.deepCopy(value);
+                setMember(targetObj, this._objectKey(key), this.deepCopy(value));
             }
             return value;
         }
@@ -8566,7 +8570,8 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
                     }
                 }
 
-                yield ctx.start.line; // Loop iteration boundary (before execution)
+                this._stopPoint();   // an iteration starts
+                if (this._debugging()) yield ctx.start.line;
 
                 try {
                     result = yield* this.visitBlock(ctx.block());
@@ -8596,9 +8601,12 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
         const variables = this._getVariables();
         const scopeStack = this._getScopeStack();
 
+        // The loop goes over a copy of the collection, as in the reference runtime: an element that
+        // the body assigns to the variable, adds or takes away does not change the loop.
         if (Array.isArray(iterable)) {
+            const elements = iterable.slice();
             try {
-                for (let i = 0; i < iterable.length; i++) {
+                for (let i = 0; i < elements.length; i++) {
                     if (++iterations > maxIterations) {
                         if (this.iterationLimitBehavior === 'warn') {
                             this.stderr(`Warning: Loop exceeded maximum iterations (${maxIterations}), stopping loop`);
@@ -8610,12 +8618,13 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
 
                     // Set loop variable
                     if (scopeStack.length > 0) {
-                        scopeStack[scopeStack.length - 1][valueVar] = this.deepCopy(iterable[i]);
+                        scopeStack[scopeStack.length - 1][valueVar] = this.deepCopy(elements[i]);
                     } else {
-                        variables[valueVar] = this.deepCopy(iterable[i]);
+                        variables[valueVar] = this.deepCopy(elements[i]);
                     }
 
-                    yield ctx.start.line; // Loop iteration boundary (before execution)
+                    this._stopPoint();   // an iteration starts
+                    if (this._debugging()) yield ctx.start.line;
 
                     try {
                         result = yield* this.visitBlock(ctx.block());
@@ -8630,32 +8639,31 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
             }
         } else if (typeof iterable === 'object' && iterable !== null) {
             try {
-                for (const key in iterable) {
-                    if (hasOwnKey(iterable, key)) {
-                        if (++iterations > maxIterations) {
-                            if (this.iterationLimitBehavior === 'warn') {
-                                this.stderr(`Warning: Loop exceeded maximum iterations (${maxIterations}), stopping loop`);
-                                break;
-                            } else {
-                                throw this.createError(`Loop exceeded maximum iterations (${maxIterations}). Use 'loop ... infinite do' if you need unlimited iterations.`, ctx);
-                            }
-                        }
-
-                        if (scopeStack.length > 0) {
-                            scopeStack[scopeStack.length - 1][valueVar] = this.deepCopy(iterable[key]);
+                for (const value of Object.values(iterable)) {
+                    if (++iterations > maxIterations) {
+                        if (this.iterationLimitBehavior === 'warn') {
+                            this.stderr(`Warning: Loop exceeded maximum iterations (${maxIterations}), stopping loop`);
+                            break;
                         } else {
-                            variables[valueVar] = this.deepCopy(iterable[key]);
+                            throw this.createError(`Loop exceeded maximum iterations (${maxIterations}). Use 'loop ... infinite do' if you need unlimited iterations.`, ctx);
                         }
+                    }
 
-                        yield ctx.start.line; // Loop iteration boundary (before execution)
+                    if (scopeStack.length > 0) {
+                        scopeStack[scopeStack.length - 1][valueVar] = this.deepCopy(value);
+                    } else {
+                        variables[valueVar] = this.deepCopy(value);
+                    }
 
-                        try {
-                            result = yield* this.visitBlock(ctx.block());
-                        } catch (e) {
-                            if (e instanceof BreakException) break;
-                            else if (e instanceof ContinueException) { /* continue */ }
-                            else throw e;
-                        }
+                    this._stopPoint();   // an iteration starts
+                    if (this._debugging()) yield ctx.start.line;
+
+                    try {
+                        result = yield* this.visitBlock(ctx.block());
+                    } catch (e) {
+                        if (e instanceof BreakException) break;
+                        else if (e instanceof ContinueException) { /* continue */ }
+                        else throw e;
                     }
                 }
             } catch (e) {
@@ -8680,9 +8688,12 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
         const variables = this._getVariables();
         const scopeStack = this._getScopeStack();
 
+        // The loop goes over a copy of the collection, as in the reference runtime: an element that
+        // the body assigns to the variable, adds or takes away does not change the loop.
         if (Array.isArray(iterable)) {
+            const elements = iterable.slice();
             try {
-                for (let i = 0; i < iterable.length; i++) {
+                for (let i = 0; i < elements.length; i++) {
                     if (++iterations > maxIterations) {
                         if (this.iterationLimitBehavior === 'warn') {
                             this.stderr(`Warning: Loop exceeded maximum iterations (${maxIterations}), stopping loop`);
@@ -8694,13 +8705,14 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
 
                     if (scopeStack.length > 0) {
                         scopeStack[scopeStack.length - 1][keyVar] = i + 1;
-                        scopeStack[scopeStack.length - 1][valueVar] = this.deepCopy(iterable[i]);
+                        scopeStack[scopeStack.length - 1][valueVar] = this.deepCopy(elements[i]);
                     } else {
                         variables[keyVar] = i + 1;
-                        variables[valueVar] = this.deepCopy(iterable[i]);
+                        variables[valueVar] = this.deepCopy(elements[i]);
                     }
 
-                    yield ctx.start.line; // Loop iteration boundary (before execution)
+                    this._stopPoint();   // an iteration starts
+                    if (this._debugging()) yield ctx.start.line;
 
                     try {
                         result = yield* this.visitBlock(ctx.block());
@@ -8715,34 +8727,33 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
             }
         } else if (typeof iterable === 'object' && iterable !== null) {
             try {
-                for (const key in iterable) {
-                    if (hasOwnKey(iterable, key)) {
-                        if (++iterations > maxIterations) {
-                            if (this.iterationLimitBehavior === 'warn') {
-                                this.stderr(`Warning: Loop exceeded maximum iterations (${maxIterations}), stopping loop`);
-                                break;
-                            } else {
-                                throw this.createError(`Loop exceeded maximum iterations (${maxIterations}). Use 'loop ... infinite do' if you need unlimited iterations.`, ctx);
-                            }
-                        }
-
-                        if (scopeStack.length > 0) {
-                            scopeStack[scopeStack.length - 1][keyVar] = key;
-                            scopeStack[scopeStack.length - 1][valueVar] = this.deepCopy(iterable[key]);
+                for (const [key, value] of Object.entries(iterable)) {
+                    if (++iterations > maxIterations) {
+                        if (this.iterationLimitBehavior === 'warn') {
+                            this.stderr(`Warning: Loop exceeded maximum iterations (${maxIterations}), stopping loop`);
+                            break;
                         } else {
-                            variables[keyVar] = key;
-                            variables[valueVar] = this.deepCopy(iterable[key]);
+                            throw this.createError(`Loop exceeded maximum iterations (${maxIterations}). Use 'loop ... infinite do' if you need unlimited iterations.`, ctx);
                         }
+                    }
 
-                        yield ctx.start.line; // Loop iteration boundary (before execution)
+                    if (scopeStack.length > 0) {
+                        scopeStack[scopeStack.length - 1][keyVar] = key;
+                        scopeStack[scopeStack.length - 1][valueVar] = this.deepCopy(value);
+                    } else {
+                        variables[keyVar] = key;
+                        variables[valueVar] = this.deepCopy(value);
+                    }
 
-                        try {
-                            result = yield* this.visitBlock(ctx.block());
-                        } catch (e) {
-                            if (e instanceof BreakException) break;
-                            else if (e instanceof ContinueException) { /* continue */ }
-                            else throw e;
-                        }
+                    this._stopPoint();   // an iteration starts
+                    if (this._debugging()) yield ctx.start.line;
+
+                    try {
+                        result = yield* this.visitBlock(ctx.block());
+                    } catch (e) {
+                        if (e instanceof BreakException) break;
+                        else if (e instanceof ContinueException) { /* continue */ }
+                        else throw e;
                     }
                 }
             } catch (e) {
@@ -8776,7 +8787,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
 
     *visitDebugStmt(ctx) {
         this._checkKeywordAllowed('debug', ctx);
-        yield { __debugBreak: true, line: ctx.start.line };
+        if (this._debugging()) yield { __debugBreak: true, line: ctx.start.line };
     }
 
     // --- Function Definition ---
@@ -9190,7 +9201,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
         for (const entryCtx of ctx.objectEntry()) {
             const key = this.resolveObjectKey(entryCtx.objectKey());
             const value = yield* this.visit(entryCtx.expression());
-            obj[key] = value;
+            setMember(obj, key, value);
         }
         return obj;
     }
@@ -9626,20 +9637,34 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
             if (args[0] < 0) throw this.createError('SLEEP() duration cannot be negative', ctx);
         }
 
+        // A thread that stopped itself earlier in the statement does not wait, nor is the host asked
+        if (funcName === 'SLEEP' || this._hostFunctions.has(funcName)) this._stopPoint();
+
         if (hasOwnKey(this.functions, funcName)) {
             let result;
             try {
                 result = this.functions[funcName](...args);
             } catch (e) {
-                if (e instanceof AsyncPendingError) throw e;
                 throw this._atCall(e, ctx);
             }
 
-            // SLEEP returns a scheduler command
-            if (result && result.__schedulerCommand) {
+            // An asynchronous host function: the thread waits here, in the middle of its statement,
+            // and goes on with the result. Nothing the statement did before the call runs again.
+            if (result instanceof AsyncCall) {
+                yield { __schedulerCommand: true, type: 'AWAIT_ASYNC', call: result };
+                return result.result;
+            }
+
+            // SLEEP returns a scheduler command (a script's object may have a member of that name)
+            if (funcName === 'SLEEP') {
                 yield result; // Yield the command to the scheduler
                 return {};
             }
+
+            // The call of a host function ends the thread's turn, also when the answer is there at
+            // once, as in the reference runtime: a loop that asks the host again and again lets the
+            // other threads and the monitor run.
+            if (this._hostFunctions.has(funcName)) yield;
 
             return result;
         }
@@ -9651,18 +9676,10 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
     // would, waiting for an asynchronous one, so what fails in it — an unknown name too — is the
     // worker's error, as in the reference runtime.
     *_builtinThread(spawn) {
-        for (;;) {
-            try {
-                const result = yield* this._builtinCall(spawn.funcName, spawn.args, spawn.ctx);
-                // The function's end is a stop point: `thread a: STOP_THREAD("a", "self")` ends stopped.
-                const stop = this._scheduler?.takeStop(this.activeThread);
-                if (stop) throw stop;
-                return result;
-            } catch (e) {
-                if (!(e instanceof AsyncPendingError)) throw e;
-                yield { __schedulerCommand: true, type: 'AWAIT_ASYNC' };
-            }
-        }
+        const result = yield* this._builtinCall(spawn.funcName, spawn.args, spawn.ctx);
+        // The function's end is a stop point: `thread a: STOP_THREAD("a", "self")` ends stopped.
+        this._stopPoint();
+        return result;
     }
 
     // STOP_THREAD / KILL_THREAD (spec v0.39.0, v0.40.0): end threads of the block the caller belongs
@@ -9747,7 +9764,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
         const scopeStack = this._getScopeStack();
 
         // Create local scope with parameters
-        const localScope = {};
+        const localScope = newScope();
         for (let i = 0; i < params.length; i++) {
             localScope[params[i]] = i < args.length ? this.deepCopy(args[i]) : {};
         }
@@ -9766,15 +9783,11 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
                 let si = 0;
                 while (si < stmts.length) {
                     try {
-                        yield stmts[si].start.line;
+                        if (this._yieldsLine(stmts[si])) yield stmts[si].start.line;
                         yield* this.visit(stmts[si]);
-                        if (this.activeThread) this.activeThread.asyncResultCache = {};
+                        yield;
                         si++;
                     } catch (inner) {
-                        if (inner instanceof AsyncPendingError) {
-                            yield { __schedulerCommand: true, type: 'AWAIT_ASYNC' };
-                            continue;
-                        }
                         throw this._positioned(inner, stmts[si]);
                     }
                 }
@@ -9841,14 +9854,11 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
 
         // Deep-copy snapshot of globals for thread purity
         const rootVariables = this.activeThread?.rootGlobalSnapshot || this.variables;
-        const globalSnapshot = {};
-        for (const key of Object.keys(rootVariables)) {
-            globalSnapshot[key] = this.deepCopy(rootVariables[key]);
-        }
+        const globalSnapshot = newScope(this.deepCopy(rootVariables));
         const sourceModuleViews = this.activeThread?.moduleSnapshots || this._liveModuleGlobals();
-        const moduleSnapshots = {};
+        const moduleSnapshots = Object.create(null);
         for (const [identity, moduleGlobals] of Object.entries(sourceModuleViews)) {
-            moduleSnapshots[identity] = this.deepCopy(moduleGlobals);
+            moduleSnapshots[identity] = newScope(this.deepCopy(moduleGlobals));
         }
 
         // Setup phase: execute the block body, collecting SPAWN specs into this block's own
@@ -9857,7 +9867,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
         const spawns = [];
         const setups = this._getSetupSpawns();
         setups.push(spawns);
-        scopeStack.push({});
+        scopeStack.push(newScope());
 
         try {
             yield* this.visitBlock(ctx.block());
@@ -9937,7 +9947,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
                 }
 
                 // Create local scope for the thread
-                const localScope = {};
+                const localScope = newScope();
                 for (let j = 0; j < params.length; j++) {
                     localScope[params[j]] = j < spawn.args.length ? spawn.args[j] : {};
                 }
@@ -10022,15 +10032,11 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
                     let si = 0;
                     while (si < stmts.length) {
                         try {
-                            yield stmts[si].start.line;
+                            if (this._yieldsLine(stmts[si])) yield stmts[si].start.line;
                             yield* this.visit(stmts[si]);
-                            if (this.activeThread) this.activeThread.asyncResultCache = {};
+                            yield;
                             si++;
                         } catch (inner) {
-                            if (inner instanceof AsyncPendingError) {
-                                yield { __schedulerCommand: true, type: 'AWAIT_ASYNC' };
-                                continue;
-                            }
                             throw this._positioned(inner, stmts[si]);
                         }
                     }
@@ -10042,8 +10048,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
             // The end of a thread's function is a stop point (spec v0.40.0): a stop the thread
             // asked for in its last statement or in its `return` ends it as stopped, and what it
             // returned is dropped.
-            const stop = this._scheduler?.takeStop(this.activeThread);
-            if (stop) throw stop;
+            this._stopPoint();
             return result;
         } catch (e) {
             // STOP_THREAD ended the thread (spec v0.39.0): its function's `onstop` block runs
@@ -10072,8 +10077,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
             }
             // The block's end is a stop point too: a KILL_THREAD it asked for itself, in its last
             // statement or its `return`, ends it as killed, and what it returned is dropped.
-            const stop = this._scheduler?.takeStop(thread);
-            if (stop) throw stop;
+            this._stopPoint();
         } catch (e) {
             if (e?.name === 'ThreadStop') thread.stopValue = {};
             else if (this._isScriptError(e)) {
@@ -10116,10 +10120,14 @@ class ReturnException extends Error {
     }
 }
 
-class AsyncPendingError extends Error {
-    constructor() {
-        super('async pending');
-        this.name = 'AsyncPendingError';
+// A call of an asynchronous host function: its result, null until the host answers or the call
+// times out (Scheduler.pollAsyncCalls).
+class AsyncCall {
+    constructor(name, timeoutMs) {
+        this.name = name;
+        this.timeoutMs = timeoutMs;
+        this.startedAt = Date.now();
+        this.result = null;
     }
 }
 

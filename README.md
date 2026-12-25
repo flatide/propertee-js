@@ -88,6 +88,11 @@ else
 end
 ```
 
+The function gets copies of the arguments: sorting an array it was given, or setting a property of an
+object, does not change the script's variables. What it has to tell the script is its return value.
+An argument is plain data: an object of a class (a `Date`, a `Map`, a connection) given to the script
+as a property arrives without its methods. Give the script an id and look the object up in the function.
+
 ## CLI Usage
 
 ```bash
