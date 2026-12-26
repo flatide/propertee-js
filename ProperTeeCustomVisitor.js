@@ -129,6 +129,24 @@ function externalResult(name, value) {
     return makeResult('done', true, returnedByHost(value));
 }
 
+// What a host function threw, as text: an Error's message, or its type name when it has none, as
+// in the reference runtime. JavaScript throws any value, and a Promise rejects with any: a text is
+// the message itself, an object that has a message gives that, and other data is shown. Always a
+// text that says something, and never an error of its own, whatever was thrown.
+function thrownText(thrown) {
+    try {
+        if (thrown === null || typeof thrown !== 'object') return String(thrown ?? '') || 'Error';
+        if (typeof thrown.message === 'string' && thrown.message) return thrown.message;
+        if (thrown instanceof Error) return String(thrown.name || 'Error');
+        const data = JSON.stringify(thrown);
+        return data && data !== '{}' ? data : 'Error';
+    } catch {
+        return 'Error';
+    }
+}
+
+const thrownResult = (thrown) => makeResult('error', false, thrownText(thrown));
+
 // Spec v0.30.0: a finite number as the decimal digits PRINT shows for it — the shortest
 // round-trip digits of Number::toString (spec v0.14.0) — read as ±0.digits × 10^exponent.
 // digits has no leading or trailing zeros; zero has none. ROUND/FLOOR/CEIL/TRUNC with digits and
@@ -1347,7 +1365,7 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
             try {
                 result = externalResult(name, func(...safeCopyArgs));
             } catch (e) {
-                result = makeResult('error', false, e.message);
+                result = thrownResult(e);
             }
             if (shellThread) this._completeShellObservation(shellThread, result);
             return result;
@@ -1378,24 +1396,13 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
             const call = new AsyncCall(name, timeoutMs);
 
             // Execute function asynchronously via setTimeout to yield to event loop.
-            // Supports both sync functions and functions that return Promises.
-            const promise = new Promise((resolve) => {
-                setTimeout(() => {
-                    try {
-                        const result = func(...safeCopyArgs);
-                        if (result && typeof result.then === 'function') {
-                            result.then(
-                                (val) => resolve(externalResult(name, val)),
-                                (err) => resolve(makeResult("error", false, err.message))
-                            );
-                        } else {
-                            resolve(externalResult(name, result));
-                        }
-                    } catch (e) {
-                        resolve(makeResult("error", false, e.message));
-                    }
-                }, 0);
-            });
+            // Supports both sync functions and functions that return Promises. What fails, in the
+            // function or in copying what it gave, ends as an error Result: a rejection nobody
+            // takes ends the Node process, and leaves the script waiting in a browser.
+            const promise = new Promise((resolve) => setTimeout(resolve, 0))
+                .then(() => func(...safeCopyArgs))
+                .then((value) => externalResult(name, value))
+                .catch(thrownResult);
 
             // An answer after the call timed out is dropped
             promise.then((result) => {
@@ -1667,11 +1674,10 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
         return this.createError(e.message.slice('Runtime Error: '.length), ctx);
     }
 
-    // A built-in's error, at its call (spec v0.37.0), and so is a host function's exception, so
+    // A built-in's error, at its call (spec v0.37.0), and so is whatever a host function throws, so
     // the script's `onerror` sees it.
     _atCall(e, ctx) {
-        if (e instanceof Error && !this._isScriptError(e)) return this.createError(e.message || e.name, ctx);
-        return this._positioned(e, ctx);
+        return this._isScriptError(e) ? this._positioned(e, ctx) : this.createError(thrownText(e), ctx);
     }
 
     // A name a block gives what happened — an `otherwise` block's failure, an `onerror` block's error,

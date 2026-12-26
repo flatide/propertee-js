@@ -312,6 +312,17 @@ else
         FAIL=$((FAIL + 1))
     fi
 
+    # Host-API test: a host function that throws or rejects with something other than an Error.
+    actual=$(node "$SCRIPT_DIR/run_host_failure_test.js" 2>&1)
+    if [ "$actual" = "OK" ]; then
+        printf "${GREEN}PASS${NC} host_failure (host API)\n"
+        PASS=$((PASS + 1))
+    else
+        printf "${RED}FAIL${NC} host_failure (host API)\n"
+        echo "$actual" | head -20 | sed 's/^/  /'
+        FAIL=$((FAIL + 1))
+    fi
+
     # Runtime test: a loop does not keep what its body put into the loop variable.
     actual=$(node "$SCRIPT_DIR/run_loop_memory_test.js" 2>&1)
     if [ "$actual" = "OK" ]; then

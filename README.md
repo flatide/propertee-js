@@ -98,6 +98,11 @@ JavaScript's `null` is ProperTee's `null`, the empty object, in both directions 
 `null` in the function's arguments and in the run's result (`visitor.scriptResult()`). A function that
 returns nothing gives `{}`.
 
+Throw an `Error` whose message the script's author can read. JavaScript can throw any value, and a
+Promise can be rejected with any, so what is not an `Error` becomes a message too: a text is the
+message itself, an object with a `message` gives that one, other data is written as JSON. Without
+anything to say the message is the error's type name (`TypeError`), or `Error`.
+
 ## CLI Usage
 
 ```bash
