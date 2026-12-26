@@ -6281,7 +6281,8 @@ class Scheduler {
 // arguments, returns and containers. A member written into it cannot go into this object, so the
 // assignment puts an ordinary object in the place that held it; a write that reaches here is a
 // bug, and throws (modules are strict). "No implicit null": the language never makes this — it
-// comes in only through the `null` literal or through data (JSON_PARSE, host values).
+// comes in only through the `null` literal or through data (JSON_PARSE, host values). A host has
+// JS null for it: fromHost and toHost translate.
 const TEE_NULL = Object.freeze({});
 
 // Spec v0.10.0: the genuine-Result origin brand. A registry symbol (Symbol.for) so
@@ -6315,6 +6316,27 @@ function setMember(obj, key, value) {
         obj[key] = value;
     }
 }
+
+// A copy of a value. `nullAs` is what null is in the copy; without it null stays as it is.
+function copyOf(value, nullAs) {
+    if (value === null || value === undefined || value === TEE_NULL) return nullAs === undefined ? value : nullAs;
+    if (typeof value !== 'object') return value;
+    if (Array.isArray(value)) return value.map(item => copyOf(item, nullAs));
+    const copy = {};
+    for (const key of Object.keys(value)) setMember(copy, key, copyOf(value[key], nullAs));
+    // A genuine Result stays genuine across copies (spec v0.10.0 — origin propagation;
+    // Object.keys skips symbol keys, so carry the brand explicitly).
+    if (value[TEE_RESULT] === true) copy[TEE_RESULT] = true;
+    return copy;
+}
+
+// What the host gives a script (a property, a function's result) and what it gets back (a
+// function's arguments, the run's result) are copies in which null is what the receiver knows.
+const fromHost = (value) => copyOf(value, TEE_NULL);
+const toHost = (value) => copyOf(value, null);
+
+// What a host function returned. One that returned nothing gives {}, the language's "no value".
+const returnedByHost = (value) => value === undefined ? {} : fromHost(value);
 
 // Variables by name: a script's globals, a function's locals, the properties. The object inherits
 // nothing, so `name in scope` finds only what was put there, and any name can be a variable —
@@ -6366,12 +6388,13 @@ function hostNonFinite(value, name) {
     return found ? `${found.path} is ${found.number}, which ProperTee numbers cannot represent` : null;
 }
 
-// An external call's Result (spec v0.37.0, as the reference runtime gives it): whatever the host
-// returned, as the value of an ok Result — a Result the host built included — or an error Result
-// when the value holds Infinity or NaN (spec v0.36.0), as a thrown error gives.
+// An external call's Result (spec v0.37.0, as the reference runtime gives it): a copy of whatever
+// the host returned, as the value of an ok Result — a Result the host built included — or an error
+// Result when the value holds Infinity or NaN (spec v0.36.0), as a thrown error gives.
 function externalResult(name, value) {
     const nonFinite = hostNonFinite(value, `${name}() result`);
-    return nonFinite ? makeResult('error', false, nonFinite) : makeResult('done', true, value);
+    if (nonFinite) return makeResult('error', false, nonFinite);
+    return makeResult('done', true, returnedByHost(value));
 }
 
 // Spec v0.30.0: a finite number as the decimal digits PRINT shows for it — the shortest
@@ -6848,17 +6871,7 @@ function parseJson(text, fn) {
     if (deep >= 0) return makeResult("error", false, `Invalid JSON: nested more than ${JSON_MAX_DEPTH} levels deep at position ${deep}`);
     let value;
     try {
-        const convert = (v) => {
-            if (v === null || v === undefined) return TEE_NULL;
-            if (Array.isArray(v)) return v.map(convert);
-            if (typeof v === 'object') {
-                const result = {};
-                for (const [k, val] of Object.entries(v)) setMember(result, k, convert(val));
-                return result;
-            }
-            return v;
-        };
-        value = convert(JSON.parse(text));
+        value = fromHost(JSON.parse(text));
     } catch (e) {
         return makeResult("error", false, "Invalid JSON: " + e.message);
     }
@@ -6979,17 +6992,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
         this.ignoredFunctions = new Set();
 
         // Deep-copy helper for value semantics at sharing boundaries
-        this.deepCopy = (value) => {
-            if (value === null || value === undefined || typeof value !== 'object') return value;
-            if (value === TEE_NULL) return value;   // still written `null` (spec v0.41.0)
-            if (Array.isArray(value)) return value.map(item => this.deepCopy(item));
-            const copy = {};
-            for (const key of Object.keys(value)) setMember(copy, key, this.deepCopy(value[key]));
-            // A genuine Result stays genuine across copies (spec v0.10.0 — origin propagation;
-            // Object.keys skips symbol keys, so carry the brand explicitly).
-            if (value[TEE_RESULT] === true) copy[TEE_RESULT] = true;
-            return copy;
-        };
+        this.deepCopy = (value) => copyOf(value);   // null is still written `null` (spec v0.41.0)
 
         // Reserved `_PROPS`: the full input set exposed as one object, so a script can print, iterate,
         // or pass along ALL inputs at once (PRINT(_PROPS), JSON_FORMAT(_PROPS), KEYS(_PROPS), _PROPS.a ...)
@@ -7013,7 +7016,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
         for (const [key, value] of Object.entries(this.properties)) {
             const nonFinite = hostNonFinite(value, key);
             if (nonFinite) throw new Error(`Runtime Error: ${nonFinite}`);
-            this.properties[key] = this.deepCopy(value);
+            this.properties[key] = fromHost(value);
         }
 
         this._argsFromProps = '_ARGS' in this.properties;
@@ -7087,7 +7090,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
 
         const compareValues = (a, b) => {
             if (typeof a === 'number' && typeof b === 'number') return a - b;
-            return String(a).localeCompare(String(b));
+            return formatDisplayValue(a).localeCompare(formatDisplayValue(b));
         };
 
         // FORMAT(format, values...) and PRINTF's text (spec v0.30.0): each {} or {pattern} takes
@@ -7271,7 +7274,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
             'JOIN': (arr, separator = '') => {
                 if (!Array.isArray(arr)) throw new Error('Runtime Error: JOIN() requires an array argument');
                 if (typeof separator !== 'string') throw new Error('Runtime Error: JOIN() second argument must be a string');
-                return arr.join(separator);
+                return arr.map(formatDisplayValue).join(separator);   // each element as PRINT writes it
             },
             'SUBSTRING': (str, start, length) => {
                 if (str === undefined) throw new Error('Runtime Error: SUBSTRING() missing argument 1');
@@ -7496,6 +7499,9 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
         }
 
         this.functions = { ...defaultFunctions, ...builtInFunctions };
+        // These and registerExternal's. Any other function in `functions` is one the host put there
+        // itself, and _builtinCall translates null for it.
+        this._ownFunctions = new Set(Object.values(defaultFunctions));
 
         // The stubs below throw: an external's throw is its error Result (spec v0.37.0).
 
@@ -7599,18 +7605,19 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
         requireReplaceableName(name);   // host-API error for PRINT/PRINTF/SLEEP/FAIL/UNWRAP (spec v0.13.0)
         this._hostFunctions.add(name);
         this.functions[name] = (...args) => {
-            const safeCopyArgs = args.map(a => this.deepCopy(a));
+            const safeCopyArgs = args.map(toHost);
             const shellThread = name === 'SHELL' ? this.activeThread : null;
             if (shellThread) this._startShellObservation(shellThread);
             let result;
             try {
-                result = externalResult(name, this.deepCopy(func(...safeCopyArgs)));   // no Infinity or NaN (spec v0.36.0)
+                result = externalResult(name, func(...safeCopyArgs));
             } catch (e) {
                 result = makeResult('error', false, e.message);
             }
             if (shellThread) this._completeShellObservation(shellThread, result);
             return result;
         };
+        this._ownFunctions.add(this.functions[name]);
     }
 
     // Register an async external function that executes on a background Promise.
@@ -7632,7 +7639,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
             if (name === 'SHELL') self._startShellObservation(thread);
 
             // Deep-copy args for safety
-            const safeCopyArgs = args.map(a => self.deepCopy(a));
+            const safeCopyArgs = args.map(toHost);
             const call = new AsyncCall(name, timeoutMs);
 
             // Execute function asynchronously via setTimeout to yield to event loop.
@@ -7643,11 +7650,11 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
                         const result = func(...safeCopyArgs);
                         if (result && typeof result.then === 'function') {
                             result.then(
-                                (val) => resolve(externalResult(name, self.deepCopy(val))),
+                                (val) => resolve(externalResult(name, val)),
                                 (err) => resolve(makeResult("error", false, err.message))
                             );
                         } else {
-                            resolve(externalResult(name, self.deepCopy(result)));   // no Infinity or NaN (spec v0.36.0)
+                            resolve(externalResult(name, result));
                         }
                     } catch (e) {
                         resolve(makeResult("error", false, e.message));
@@ -7663,6 +7670,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
             });
             return call;   // _builtinCall waits for its result
         };
+        this._ownFunctions.add(this.functions[name]);
     }
 
     _startShellObservation(thread) {
@@ -8084,12 +8092,14 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
                     throw this._positioned(inner, statements[i]);
                 }
             }
-            return result;
+            // The last statement's value, which a REPL shows. JS null is a statement without one,
+            // so a value that is null itself stays TEE_NULL.
+            return result === TEE_NULL ? result : toHost(result);
         } catch (e) {
             if (e instanceof ReturnException) {
                 this.hasExplicitReturn = true;   // a top-level return: the run's result for the host
-                this.returnValue = e.value;
-                return e.value;
+                this.returnValue = toHost(e.value);
+                return this.returnValue;
             }
             if (this._isScriptError(e)) throw yield* this._failure(e, statements, i);
             throw e;
@@ -8142,7 +8152,7 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
             yield* this.visitBlock(handler.block());
             return { kind: 'returned', value: {}, error: null };
         } catch (he) {
-            if (he instanceof ReturnException) return { kind: 'returned', value: he.value, error: null };
+            if (he instanceof ReturnException) return { kind: 'returned', value: toHost(he.value), error: null };
             if (he instanceof BreakException || he instanceof ContinueException) {
                 return { kind: 'returned', value: {}, error: null };   // unreachable: refused at load
             }
@@ -8155,10 +8165,11 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
 
     // The run's result as hosts report it (TeeBox, and the Java runtime's Engine.Outcome.result()):
     // the top-level return value, else the final `result` global, else {} — absence is {}, never
-    // null. Read it after the run; `node pt.js --result-only` prints it as JSON.
+    // null: null is a null the script returned. A copy, read after the run; `node pt.js
+    // --result-only` prints it as JSON.
     scriptResult() {
         if (this.hasExplicitReturn) return this.returnValue;
-        if (Object.prototype.hasOwnProperty.call(this.variables, 'result')) return this.variables.result;
+        if (Object.prototype.hasOwnProperty.call(this.variables, 'result')) return toHost(this.variables.result);
         return {};
     }
 
@@ -9660,9 +9671,12 @@ class ProperTeeCustomVisitor extends ProperTeeVisitor {
         if (funcName === 'SLEEP' || this._hostFunctions.has(funcName)) this._stopPoint();
 
         if (hasOwnKey(this.functions, funcName)) {
+            const func = this.functions[funcName];
+            const own = this._ownFunctions.has(func);
             let result;
             try {
-                result = this.functions[funcName](...args);
+                result = own ? func(...args) : func(...args.map(toHost));
+                if (!own && !(result instanceof AsyncCall)) result = returnedByHost(result);
             } catch (e) {
                 throw this._atCall(e, ctx);
             }

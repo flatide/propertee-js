@@ -93,6 +93,11 @@ object, does not change the script's variables. What it has to tell the script i
 An argument is plain data: an object of a class (a `Date`, a `Map`, a connection) given to the script
 as a property arrives without its methods. Give the script an id and look the object up in the function.
 
+JavaScript's `null` is ProperTee's `null`, the empty object, in both directions and at any depth: a
+`null` in a property or in what a function returns is `== {}` in the script, and a script's `null` is
+`null` in the function's arguments and in the run's result (`visitor.scriptResult()`). A function that
+returns nothing gives `{}`.
+
 ## CLI Usage
 
 ```bash

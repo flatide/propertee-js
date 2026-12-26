@@ -297,7 +297,7 @@ if (scriptFile && existsSync(resolve(scriptFile))) {
 
         try {
             const result = await scheduler.run(mainGenerator);
-            if (result != null) {
+            if (result != null || visitor.hasExplicitReturn) {   // `return null` gives null
                 console.log('=>', visitor.functions['TO_STRING'](result));
             }
         } catch (e) {

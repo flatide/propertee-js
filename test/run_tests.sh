@@ -301,6 +301,17 @@ else
         FAIL=$((FAIL + 1))
     fi
 
+    # Host-API test: JS null from the host is the script's null, and JS null again for the host.
+    actual=$(node "$SCRIPT_DIR/run_host_null_test.js" 2>&1)
+    if [ "$actual" = "OK" ]; then
+        printf "${GREEN}PASS${NC} host_null (host API)\n"
+        PASS=$((PASS + 1))
+    else
+        printf "${RED}FAIL${NC} host_null (host API)\n"
+        echo "$actual" | head -20 | sed 's/^/  /'
+        FAIL=$((FAIL + 1))
+    fi
+
     # Runtime test: a loop does not keep what its body put into the loop variable.
     actual=$(node "$SCRIPT_DIR/run_loop_memory_test.js" 2>&1)
     if [ "$actual" = "OK" ]; then
