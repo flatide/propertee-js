@@ -18,3 +18,8 @@ Alice 25
 []
 [ 42 ]
 []
+[ '', '10', '2', 'Cherry', 'Zoo', '_x', 'a b', 'app', 'apple', 'banana', 'zoo', 'é', '가지', '각', '나비' ]
+[ '나비', '각', '가지', 'é', 'zoo', 'banana', 'apple', 'app', 'a b', '_x', 'Zoo', 'Cherry', '2', '10', '' ]
+[ 'item1', 'item10', 'item2' ] [ 1, 2, 10 ]
+true true
+[ '', '10', '2', '_x', 'a b', 'app', 'apple', 'banana', 'Cherry', 'zoo', 'Zoo', 'é', '가지', '각', '나비' ]

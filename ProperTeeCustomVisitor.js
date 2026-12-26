@@ -822,7 +822,10 @@ export default class ProperTeeCustomVisitor extends ProperTeeVisitor {
 
         const compareValues = (a, b) => {
             if (typeof a === 'number' && typeof b === 'number') return a - b;
-            return formatDisplayValue(a).localeCompare(formatDisplayValue(b));
+            // By character code, the same on every machine (LANGUAGE.md "Order of Text")
+            const x = formatDisplayValue(a);
+            const y = formatDisplayValue(b);
+            return x < y ? -1 : x > y ? 1 : 0;
         };
 
         // FORMAT(format, values...) and PRINTF's text (spec v0.30.0): each {} or {pattern} takes

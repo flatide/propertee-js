@@ -51,3 +51,23 @@ PRINT(REVERSE([1, "two", true]))
 PRINT(SORT([]))
 PRINT(SORT([42]))
 PRINT(REVERSE([]))
+
+// Strings go by character code (spec v0.48.0), whatever the machine's language: digits, capital
+// letters, small letters, accents, other scripts
+words = ["나비", "banana", "zoo", "Cherry", "apple", "가지", "é", "_x", "10", "2", "app", "각", "a b", "Zoo", ""]
+PRINT(SORT(words))
+PRINT(SORT_DESC(words))
+PRINT(SORT(["item10", "item2", "item1"]), SORT([10, 2, 1]))
+rows = []
+loop word in words do
+    rows = PUSH(rows, {"word": word, "small": LOWERCASE(word)})
+end
+function words_of(list) do
+    all = []
+    loop row in list do
+        all = PUSH(all, row.word)
+    end
+    return all
+end
+PRINT(words_of(SORT_BY(rows, "word")) == SORT(words), words_of(SORT_BY_DESC(rows, "word")) == SORT_DESC(words))
+PRINT(words_of(SORT_BY(rows, "small")))
